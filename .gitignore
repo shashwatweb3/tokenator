@@ -1,0 +1,21 @@
+/node_modules
+/lib
+/builds
+
+/**Versions.json
+/**Versions.jsonl
+
+# IDE files
+/.idea
+.env
+Cargo.lock
+# The launchpad's lockfile pins every crate of the deployable wasm (audit 2026-12-03, M-13).
+!/contracts/launchpad/Cargo.lock
+target/
+.binpath
+
+# third-party sources built locally for tests (vara-amm, awesome-sails)
+/vendor
+
+# macOS folder metadata (audit 2026-12-03, L0-05)
+.DS_Store

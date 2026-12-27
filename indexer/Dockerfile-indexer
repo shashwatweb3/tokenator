@@ -1,0 +1,30 @@
+# Node 20 reached end of life in April 2026.
+FROM node:22-alpine AS node
+RUN apk add g++ make python3
+# Pinned: an unpinned CLI changes the image on every build.
+RUN npm i -g @subsquid/cli@3.3.5
+WORKDIR /squid
+ADD package.json .
+ADD package-lock.json .
+ADD .npmrc .
+# Exactly the versions of package-lock.json (typescript included, as a dev dependency).
+RUN npm ci
+# remove if needed
+ADD assets assets
+# remove if needed
+ADD db db
+# remove if needed
+ADD schema.graphql .
+ADD tsconfig.json .
+ADD src src
+RUN npm run build
+
+ADD commands.json .
+ENV PROCESSOR_PROMETHEUS_PORT=3000
+# Re-check 2026-12-04, RCE-12: production mode and an unprivileged user; the processor writes
+# only to Postgres.
+ENV NODE_ENV=production DEPLOY_ENV=production
+USER node
+# The image is already built: apply the migrations and start. Nothing is fetched or compiled
+# when the container starts.
+CMD ["sqd", "process:prod"]

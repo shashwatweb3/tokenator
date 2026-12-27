@@ -1,0 +1,140 @@
+type Init = struct {
+  name: str,
+  symbol: str,
+  decimals: u8,
+  description: str,
+  external_links: ExternalLinks,
+  initial_supply: u256,
+  max_supply: u256,
+  admin_id: actor_id,
+};
+
+type ExternalLinks = struct {
+  image: str,
+  website: opt str,
+  telegram: opt str,
+  twitter: opt str,
+  discord: opt str,
+  tokenomics: opt str,
+};
+
+type Role = enum {
+  Admin,
+  Minter,
+  Burner,
+};
+
+constructor {
+  New : (init: Init);
+  /// Same as `New`, with transfers locked until an admin calls `UnlockTransfers`.
+  NewLocked : (init: Init);
+};
+
+service Vft {
+  Approve : (spender: actor_id, value: u256) -> bool;
+  Burn : (from: actor_id, value: u256) -> bool;
+  /// Admin: replaces the description. Same rules as at creation (`tokenator-names`, RCC-09).
+  ChangeDescription : (new_description: str) -> null;
+  /// Admin: replaces every link. Same rules as at creation (RCC-09).
+  ChangeExternalLinks : (new_external_links: ExternalLinks) -> null;
+  /// Admin: replaces the image link. Same rules as at creation (RCC-09).
+  ChangeImageLink : (new_image_link: str) -> null;
+  GrantAdminRole : (to: actor_id) -> null;
+  GrantBurnerRole : (to: actor_id) -> null;
+  GrantMinterRole : (to: actor_id) -> null;
+  Mint : (to: actor_id, value: u256) -> bool;
+  RevokeAdminRole : (from: actor_id) -> null;
+  RevokeBurnerRole : (from: actor_id) -> null;
+  RevokeMinterRole : (from: actor_id) -> null;
+  Transfer : (to: actor_id, value: u256) -> bool;
+  TransferFrom : (from: actor_id, to: actor_id, value: u256) -> bool;
+  /// `TransferFrom` for an admin (the launchpad) that records `seq` as `LastAdminSeq` when it
+  /// moves tokens. With `whole_balance` it moves nothing, and returns `false`, unless `value` is
+  /// all `from` holds: the launchpad uses it for a sell whose proceeds are below the existential
+  /// deposit, which it accepts only as a full exit (RCB-02, owners' decision OD-1).
+  TransferFromSeq : (from: actor_id, to: actor_id, value: u256, seq: u64, whole_balance: bool) -> bool;
+  /// `Transfer` for an admin (the launchpad) that records `seq` as `LastAdminSeq` when it moves
+  /// tokens. `seq` must be above the last one recorded (RCC-13).
+  TransferSeq : (to: actor_id, value: u256, seq: u64) -> bool;
+  TransferToUsers : (to: vec actor_id, value: u256) -> bool;
+  /// Opens transfers for everyone, for good. Admin only; a no-op once unlocked.
+  UnlockTransfers : () -> null;
+  query Admins : () -> vec actor_id;
+  query Allowance : (owner: actor_id, spender: actor_id) -> u256;
+  query BalanceOf : (account: actor_id) -> u256;
+  query Burners : () -> vec actor_id;
+  query Decimals : () -> u8;
+  query Description : () -> str;
+  query ExternalLinks : () -> ExternalLinks;
+  /// Sequence number of the last `TransferSeq` / `TransferFromSeq` that moved tokens (0 before
+  /// the first).
+  query LastAdminSeq : () -> u64;
+  query MaxSupply : () -> u256;
+  query Minters : () -> vec actor_id;
+  query Name : () -> str;
+  query Symbol : () -> str;
+  query TotalSupply : () -> u256;
+  query TransfersLocked : () -> bool;
+
+  events {
+    Minted: struct {
+      to: actor_id,
+      value: u256,
+    };
+    Burned: struct {
+      from: actor_id,
+      value: u256,
+    };
+    /// Never emitted: this token has no `Kill` (RCC-08). Kept so the events after it keep their
+    /// index, which the indexer decodes by.
+    Killed: struct {
+      inheritor: actor_id
+    };
+    TransferredToUsers: struct {
+      from: actor_id,
+      to: vec actor_id,
+      value: u256,
+    };
+    DescriptionChanged: struct {
+      new_description: str
+    };
+    ImageLinkChanged: struct {
+      new_image_link: str
+    };
+    ExternalLinksChanged: struct {
+      new_external_links: ExternalLinks
+    };
+    Approval: struct {
+      owner: actor_id,
+      spender: actor_id,
+      value: u256,
+    };
+    Transfer: struct {
+      from: actor_id,
+      to: actor_id,
+      value: u256,
+    };
+    TransfersUnlocked;
+    /// Sent once, by the constructor: who received the initial supply (and holds every role),
+    /// how much, the cap, and whether transfers start locked (audit 2026-12-03, P3-14). A
+    /// separate event from `Minted`, so an indexer that already books the initial supply from the
+    /// factory's or the launchpad's event does not count it twice.
+    Initialized: struct {
+      admin: actor_id,
+      initial_supply: u256,
+      max_supply: u256,
+      transfers_locked: bool,
+    };
+    /// An account gained a role. Emitted only when the role set changed (P3-14).
+    RoleGranted: struct {
+      role: Role,
+      account: actor_id,
+    };
+    /// An account lost a role. Emitted only when the role set changed (P3-14).
+    RoleRevoked: struct {
+      role: Role,
+      account: actor_id,
+    };
+  }
+};
+

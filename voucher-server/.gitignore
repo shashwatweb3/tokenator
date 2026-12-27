@@ -1,0 +1,6 @@
+node_modules/
+voucher-state.json
+.env
+keeper-state.json
+*.json.tmp
+*.owner.sqlite*

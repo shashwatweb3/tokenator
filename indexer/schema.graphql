@@ -1,0 +1,271 @@
+# @byteWeight: what a field costs in the API's response-size estimate (--max-response-size),
+# in nodes of about 64 bytes; unmarked scalars cost 1. Set from the field's largest stored value
+# as JSON, so that a query of many heavy fields or aliases is refused before it runs (M-24): a
+# character is at most 4 bytes of UTF-8 (G3 review 2026-12-08, RCE-01). The request check
+# (src/server-extension/check.ts, FIELD_BYTES) prices the same caps in bytes, every alias counted.
+type Factory @entity {
+  id: ID!
+  address: String!
+  "Static program metadata, about 4 kB"
+  meta: String! @byteWeight(value: 128.0)
+  coinMeta: String! @byteWeight(value: 128.0)
+  "Curve Launch program this database was first indexed with; the indexer refuses to start with another one"
+  launchpadProgram: String
+  coins: [Coin!]! @derivedFrom(field: "factory")
+}
+
+type Coin @entity {
+  "Coin address"
+  id: ID!
+  memeId: String! @index
+  "Program whose MemeCreated (or Launched) created the coin: MemeRemoved is matched on it and memeId, since every factory counts memeId from 1 (re-check 2026-12-04, RCE-05)"
+  factoryProgram: String @index
+  "At most 64 characters"
+  name: String! @byteWeight(value: 4.0)
+  symbol: String!
+  decimals: Int!
+  initialSupply: BigInt!
+  maxSupply: BigInt!
+  circulatingSupply: BigInt!
+  "Links: https or ipfs, at most 256 characters"
+  website: String @byteWeight(value: 16.0)
+  telegram: String @byteWeight(value: 16.0)
+  twitter: String @byteWeight(value: 16.0)
+  discord: String @byteWeight(value: 16.0)
+  tokenomics: String @byteWeight(value: 16.0)
+  "At most 500 characters"
+  description: String! @byteWeight(value: 32.0)
+  image: String @byteWeight(value: 16.0)
+  screenshots: [String!]!
+  "At most 16 current admins, the earliest granted (none once a Curve token renounced its roles); adminCount counts them all (re-check 2026-12-04, RCE-07)"
+  admins: [String!]! @byteWeight(value: 18.0)
+  "Current admins: the creator plus RoleGranted(Admin) less RoleRevoked(Admin)"
+  adminCount: Int!
+  distributed: BigInt!
+  minted: BigInt!
+  burned: BigInt!
+  holders: Int!
+  factory: Factory!
+  createdBy: String! @index
+  timestamp: DateTime! @index
+  "The size estimate lets the API cost a query that nests balances without a limit (see --max-response-size)"
+  balances: [AccountBalance!]! @derivedFrom(field: "coin") @cardinality(value: 100)
+  transfers: [Transfer!]! @derivedFrom(field: "coin")
+  "CLASSIC for factory VFTs, CURVE for launchpad tokens"
+  kind: CoinKind! @index
+  "Addresses whose balances are not holders (the launchpad, then the RivrDEX pair)"
+  excludedHolders: [String!]! @byteWeight(value: 4.0)
+  curveLaunch: CurveLaunch @derivedFrom(field: "coin")
+  "Time of the Killed event: the token program has exited and its balances are gone with it"
+  killedAt: DateTime
+  "Account the killed program's value went to"
+  killedInheritor: String
+}
+
+enum CoinKind {
+  CLASSIC
+  CURVE
+}
+
+# STUCK: trading, with a trade whose token transfer timed out (TradeStuck; Reconcile clears it).
+# FAILED: a graduation step failed and can be retried; unwindable after the timeout.
+# POOL_STUCK: the launchpad's LaunchState::Stuck: the RivrDEX pair kept the pool's wVARA without
+# minting liquidity (GraduationFailed with retryable = false). No trading and no retry; after the
+# timeout Unwind takes back what RivrDEX returned and the launch becomes ABORTED.
+enum CurveStatus {
+  TRADING
+  STUCK
+  READY
+  GRADUATING
+  GRADUATED
+  FAILED
+  ABORTED
+  POOL_STUCK
+}
+
+type CurveLaunch @entity {
+  "Token (VFT) address"
+  id: ID!
+  coin: Coin! @unique
+  creator: String! @index
+  status: CurveStatus! @index
+  v0: BigInt!
+  t0: BigInt!
+  curveSupply: BigInt!
+  poolTokens: BigInt!
+  raiseTargetVara: BigInt!
+  sold: BigInt!
+  escrow: BigInt!
+  priceE18: BigInt!
+  progressBps: Int!
+  volumeVara: BigInt!
+  feesVara: BigInt!
+  tradeCount: Int!
+  lastSeq: Int!
+  gradStep: String
+  "At most 500 characters"
+  failReason: String @byteWeight(value: 32.0)
+  pair: String
+  poolVara: BigInt
+  lpBurned: BigInt
+  rolesRenounced: Boolean
+  "P3-04: true while the listing's LP waits for BurnDeferredLp (its LP token was paused at BurnLp); false once burned or when it was burned during graduation; null before BurnLp"
+  lpBurnDeferred: Boolean
+  "When LpBurnDeferred was emitted"
+  lpBurnDeferredAt: DateTime
+  "When BurnDeferredLp sent the deferred LP to the dead address (LpBurned); null when the LP was burned during graduation"
+  lpBurnedAt: DateTime
+  graduatedAt: DateTime
+  "M-05: launch fee the creator paid (Launched.launch_fee_vara). The launch terms below are null for a launch indexed from a launchpad built before them"
+  launchFeeVara: BigInt
+  "M-09: anti-snipe window in blocks (Launched)"
+  snipeWindowBlocks: Int
+  "M-09: during the window each wallet may buy a cumulative maximum of this share of curveSupply, in bps (Launched)"
+  snipeMaxBuyBps: Int
+  "M-09: the creator's buys may take at most this share of curveSupply in total, in bps (Launched)"
+  creatorMaxBps: Int
+  "Gear execution height at Launched, the program's created_at for the launch"
+  createdAtBlock: Int
+  "createdAtBlock + snipeWindowBlocks (saturating at 2^32 - 1): where the anti-snipe window ends if buys are never paused. The window's clock stops while buys are paused, so the program's LaunchInfo.snipe_until may be later (G3 N-4). Until then each wallet may buy at most snipeMaxTokens in total"
+  snipeUntilBlock: Int
+  "Derived as the program does: curveSupply * snipeMaxBuyBps / 10000, rounded down"
+  snipeMaxTokens: BigInt
+  "Derived as the program does: curveSupply * creatorMaxBps / 10000, rounded down"
+  creatorMaxTokens: BigInt
+  "RCA-04: pool VARA that RivrDEX returned after the pool was written off and that Reclaim booked for the holders (sum of Reclaimed); null before the first (G3E-04)"
+  reclaimedVara: BigInt
+  "Reclaimed VARA paid out to holders by ClaimReclaimed (sum of ReclaimedPaid); null before the first payment (G3E-04)"
+  reclaimedPaidVara: BigInt
+  "When the last Reclaimed was emitted"
+  reclaimedAt: DateTime
+  createdAt: DateTime! @index
+  updatedAt: DateTime! @index
+  trades: [CurveTrade!]! @derivedFrom(field: "launch")
+  candles: [CurveCandle!]! @derivedFrom(field: "launch")
+}
+
+type CurveTrade @entity {
+  "<token>-<seq>"
+  id: ID!
+  launch: CurveLaunch! @index
+  seq: Int!
+  side: String!
+  trader: String! @index
+  vara: BigInt!
+  tokens: BigInt!
+  fee: BigInt!
+  priceAfterE18: BigInt!
+  soldAfter: BigInt!
+  blockNumber: Int! @index
+  timestamp: DateTime! @index
+}
+
+type CurveCandle @entity {
+  "<token>-<interval>-<bucketStartMs>"
+  id: ID!
+  launch: CurveLaunch! @index
+  "Bucket size in seconds: 60, 300, 3600, 86400"
+  interval: Int! @index
+  bucketStart: DateTime! @index
+  open: BigInt!
+  high: BigInt!
+  low: BigInt!
+  close: BigInt!
+  volumeVara: BigInt!
+  trades: Int!
+}
+
+type AccountBalance @entity {
+  address: String! @index
+  coin: Coin! @index
+  balance: BigInt!
+}
+
+type Transfer @entity {
+  id: ID!
+  coin: Coin!
+  blockNumber: Int! @index
+  timestamp: DateTime! @index
+  extrinsicHash: String @index
+  from: String! @index
+  to: String! @index
+  amount: BigInt!
+  factory: Factory
+}
+
+type MemcoinFactoryEvent @entity {
+  id: ID!
+  type: String! @index
+  "The decoded event as JSON, at most 16 Ki UTF-16 code units (at most 48 KiB once encoded in a response)"
+  raw: String! @byteWeight(value: 768.0)
+  blockNumber: Int! @index
+  txHash: String! @index
+  factory: Factory
+  timestamp: DateTime! @index
+}
+
+# wVARA is the bridge token every graduation and unwind goes through. Its admin and pauser are
+# Vara-Ethereum bridge accounts and its minter/burner the bridge's program, not Tokenator (H-04).
+# With WVARA_PROGRAM set the indexer stores only these events of it (no transfers), and logs an
+# ALERT line for each. Mainnet wVARA emits AdminChanged/MinterChanged/BurnerChanged/
+# PauserChanged; the dev-chain stand-in RoleGranted/RoleRevoked/RoleAdminChanged.
+type BridgeEvent @entity {
+  "<blockNumber>-<messageId>"
+  id: ID!
+  "The wVARA program (WVARA_PROGRAM)"
+  program: String!
+  "Paused, Resumed, Exited, AdminChanged, MinterChanged, BurnerChanged, PauserChanged, RoleGranted, RoleRevoked or RoleAdminChanged"
+  kind: String! @index
+  "admin, minter, burner or pauser, or the role id in hex when it is not one of these"
+  role: String
+  "The account given or stripped of the role, or the inheritor of Exited; null when the event body did not have the expected size"
+  account: String
+  "The account that made the change, when the event names it (dev-chain stand-in only)"
+  sender: String
+  "RoleAdminChanged: the previous and the new admin role"
+  detail: String
+  "The event body after its Sails route, as hex; at most 1 026 characters"
+  payload: String! @byteWeight(value: 16.0)
+  blockNumber: Int! @index
+  timestamp: DateTime! @index
+  "Id of the message that carried the event"
+  txHash: String!
+}
+
+# A launchpad admin change behind the 24 h timelock (audit 2026-12-03, H-03).
+# QUEUED: ChangeQueued, not resolved yet. It can be applied from block eta up to expiresAt - 1; a
+#   QUEUED row with expiresAt at or below the current block has lapsed (the program prunes it at
+#   its next QueueChange, without an event).
+# APPLIED: ChangeApplied (a config change also emits ConfigUpdated; an Admin change AdminNominated).
+# CANCELLED: ChangeCancelled from CancelChange.
+# DROPPED: ChangeCancelled from AcceptAdmin, which drops every queued change: the ChangeCancelled
+#   events that come right before AdminAccepted in the same block. A CancelChange that runs in the
+#   same block just before the AcceptAdmin is counted with them; either way it was never applied.
+enum AdminChangeStatus {
+  QUEUED
+  APPLIED
+  CANCELLED
+  DROPPED
+}
+
+type AdminChange @entity {
+  "The change id the launchpad assigned (u64), in decimal"
+  id: ID!
+  "The AdminChange variant: RaiseTarget, Treasury, Gas, Fees, Limits, LaunchPolicy, LaunchFee, AntiSnipe or Admin"
+  kind: String! @index
+  "The variant's value as JSON (integers above u32 as decimal strings, addresses as hex); at most 512 characters"
+  change: String! @byteWeight(value: 16.0)
+  "First block at which ApplyChange may apply it"
+  eta: Int!
+  "First block at which it can no longer be applied: eta + 403200 (14 days), saturating at 2^32 - 1"
+  expiresAt: Int! @index
+  status: AdminChangeStatus! @index
+  queuedBlock: Int! @index
+  queuedAt: DateTime! @index
+  "Id of the message that carried ChangeQueued"
+  queuedTx: String!
+  "Block, time and message id of ChangeApplied or ChangeCancelled"
+  resolvedBlock: Int
+  resolvedAt: DateTime
+  resolvedTx: String
+}
