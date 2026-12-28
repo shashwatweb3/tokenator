@@ -18,16 +18,18 @@ export type PostForm = (
   url: string,
   form: Record<string, string>,
   timeoutMs: number,
+  signal?: AbortSignal,
 ) => Promise<any>;
 
 /** POSTs a urlencoded form and parses the JSON answer (at most 64 KiB, within `timeoutMs`). */
-export const postForm: PostForm = (url, form, timeoutMs) =>
+export const postForm: PostForm = (url, form, timeoutMs, signal) =>
   new Promise((resolve, reject) => {
     const body = new URLSearchParams(form).toString();
     const req = https.request(
       url,
       {
         method: 'POST',
+        signal,
         headers: {
           'content-type': 'application/x-www-form-urlencoded',
           'content-length': Buffer.byteLength(body),
@@ -96,11 +98,12 @@ export async function verifyTurnstile(
   expected: TurnstileExpectation,
   post: PostForm = postForm,
   onError: (message: string) => void = () => undefined,
+  signal?: AbortSignal,
 ): Promise<TurnstileOutcome> {
   const form: Record<string, string> = { secret, response: token };
   if (remoteIp) form.remoteip = remoteIp;
   try {
-    const answer = await post(TURNSTILE_VERIFY_URL, form, TURNSTILE_TIMEOUT_MS);
+    const answer = await post(TURNSTILE_VERIFY_URL, form, TURNSTILE_TIMEOUT_MS, signal);
     if (answer?.success === true) {
       // Fails closed: no hostname, or one we do not serve, is a refusal.
       const hostname =
@@ -160,6 +163,7 @@ export class TurnstileService {
   verify(
     token: string,
     remoteIp: string | undefined,
+    signal?: AbortSignal,
   ): Promise<TurnstileOutcome> {
     return verifyTurnstile(
       this.secret,
@@ -168,6 +172,7 @@ export class TurnstileService {
       this.expected,
       postForm,
       (m) => this.logger.error(m),
+      signal,
     );
   }
 }

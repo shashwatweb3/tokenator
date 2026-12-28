@@ -303,25 +303,25 @@ export function sanitizeError(error: GraphQLErrorJson): GraphQLErrorJson {
   const code = typeof error.extensions?.code === "string" ? error.extensions.code : undefined;
   const exception = error.extensions?.exception;
   let message = typeof error.message === "string" ? error.message : "Error";
-  const timedOut =
-    (exception && typeof exception === "object" && exception.code === STATEMENT_TIMEOUT) ||
-    /canceling statement due to statement timeout/.test(message);
+  // PostgreSQL also uses 57014 for explicit cancellation. Only label a timeout
+  // when the server identified that cause, including production responses without details.
+  const timedOut = /canceling statement due to statement timeout/i.test(message) &&
+    (exception?.code === STATEMENT_TIMEOUT || (!exception?.code && code === "INTERNAL_SERVER_ERROR"));
   if (exception && typeof exception === "object" && ("sql" in exception || "routine" in exception)) {
-    message = timedOut
-      ? "Query cancelled: it ran longer than the statement timeout"
-      : "Internal database error";
+    message = "Internal database error";
   } else if (code === "INTERNAL_SERVER_ERROR") {
     // Anything else the server did not expect: a database it cannot reach ("connect
     // ECONNREFUSED <host>:<port>"), a driver or a resolver error. With NODE_ENV=production the
     // server sends no exception object, so the code is all there is to go on (RCE-04).
-    message = timedOut
-      ? "Query cancelled: it ran longer than the statement timeout"
-      : "Internal server error";
+    message = "Internal server error";
   }
   const out: GraphQLErrorJson = { message };
   if (Array.isArray(error.locations)) out.locations = error.locations;
   if (Array.isArray(error.path)) out.path = error.path;
-  if (code) out.extensions = { code };
+  if (timedOut) {
+    out.message = "Query cancelled: it ran longer than the statement timeout";
+    out.extensions = { code: "QUERY_TIMEOUT" };
+  } else if (code) out.extensions = { code };
   return out;
 }
 
@@ -371,6 +371,18 @@ const HOP_BY_HOP = new Set([
   "content-length",
   "content-encoding",
 ]);
+
+// Keep the upstream's short successful-result cache internal. HTTP intermediaries
+// must never replay stale responses or cache a GraphQL failure returned as 200.
+export function responseHeaders(headers: http.IncomingHttpHeaders, length: number): http.OutgoingHttpHeaders {
+  const result: http.OutgoingHttpHeaders = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!HOP_BY_HOP.has(name) && value !== undefined) result[name] = value;
+  }
+  result["cache-control"] = "no-store";
+  result["content-length"] = length;
+  return result;
+}
 
 function errorBody(code: string, message: string): string {
   return JSON.stringify({ errors: [{ message, extensions: { code } }] });
@@ -447,6 +459,7 @@ export function createGateway(options: GatewayOptions): http.Server {
     const headers: http.OutgoingHttpHeaders = {
       "content-type": "application/json",
       "access-control-allow-origin": "*",
+      "cache-control": "no-store",
     };
     if (retryAfterMs !== undefined) headers["retry-after"] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)));
     const body = errorBody(code, message);
@@ -754,12 +767,7 @@ export function createGateway(options: GatewayOptions): http.Server {
         }
         let out: Buffer = Buffer.concat(chunks);
         if (!o.exposeErrorDetails && json) out = sanitizeBody(out);
-        const outHeaders: http.OutgoingHttpHeaders = {};
-        for (const [name, value] of Object.entries(up.headers)) {
-          if (!HOP_BY_HOP.has(name) && value !== undefined) outHeaders[name] = value;
-        }
-        outHeaders["content-length"] = out.length;
-        res.writeHead(status, outHeaders);
+        res.writeHead(status, responseHeaders(up.headers, out.length));
         res.end(out);
       });
       up.on("error", () => {

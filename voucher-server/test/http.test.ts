@@ -199,3 +199,42 @@ test('liveness stays up during a keeper readiness alert', async () => {
 		await app.close()
 	}
 })
+
+test('sponsorship expiry during provider check and retries after outage', async () => {
+	let calls = 0
+	const now = Date.now
+	const w = await signedRequest()
+	let failure = true
+	const route = voucherRoute({
+		proxyHops: 1,
+		launchFee: async () => {
+			if (failure) Date.now = () => now() + 301000
+			return { ok: true, fee: 0n }
+		},
+		issue: async spender => {
+			calls++
+			if (calls === 1) throw new Error('outage')
+			route.limiter.record(spender, 'pending')
+			return LAUNCHPAD
+		},
+	})
+	const app = await serve({ origins: [ALLOWED], health, voucher: route })
+	try {
+		const send = (body: typeof w.body) => post(app.url, body, '198.51.100.31')
+		assert.equal((await send(w.body)).status, 400)
+		Date.now = now
+		assert.equal(calls, 0)
+		failure = false
+		const fresh = w.sign(now() + 1)
+		assert.equal((await send(fresh)).status, 500)
+		assert.equal((await send(fresh)).status, 409)
+		const retry = w.sign(now() + 2)
+		assert.equal((await send(retry)).status, 200)
+		assert.equal((await send(retry)).status, 409)
+		assert.equal((await send(w.sign(now() + 3))).status, 429)
+		assert.equal(calls, 2)
+	} finally {
+		Date.now = now
+		await app.close()
+	}
+})

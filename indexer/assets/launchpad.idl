@@ -301,9 +301,9 @@ type Launch = struct {
   /// finish its step (too little gas to send or wait for its calls, a lost lock, a trap) held
   /// the lock while another `Graduate` was refused for it, the blocks since the previous
   /// contest (or since `Ready`), at most `CONTEST_GAP_CAP_BLOCKS`, and at least the blocks it
-  /// held the lock (G3 N-5, G5-A1). Whoever contests every `Graduate` at least that often
-  /// keeps the deadline from coming while they pay; one who contests only some of them cannot
-  /// run the launch into its deadline, since the others list it.
+  /// held the lock (G3 N-5, G5-A1). Capped in total at `listing_deadline_blocks` (BTA-01), so
+  /// the worst-case wait before `Unwind` opens is `2 * listing_deadline_blocks` (14 days at
+  /// mainnet's 7-day deadline) regardless of repeated contests.
   listing_extension: u32,
   /// Block the current lock was taken.
   lock_taken_at: u32,
@@ -408,6 +408,7 @@ service Launchpad {
   Buy : (token: actor_id, min_tokens_out: u256, deadline_block: u32) -> result (TradeReceipt, LaunchpadError);
   /// Drops a queued change before it is applied. Admin only.
   CancelChange : (id: u64) -> null;
+  /// Refuses more than 1,023 keys before mutation. Use ClaimPayoutBatch for large books.
   /// Pays out everything parked for the caller under every launch, in the reply, once the sum
   /// reaches the existential deposit: amounts too small to claim one by one add up here
   /// (re-check of 2026-12-04, RCB-02, OD-1). Emits `PayoutClaimed` per launch.
@@ -418,6 +419,9 @@ service Launchpad {
   /// reply itself, so it reaches a program caller too. `token` zero holds refunds of launches
   /// that failed to spawn.
   ClaimPayout : (token: actor_id) -> result (u128, LaunchpadError);
+  /// Claim 1 to 64 reviewed (token, amount) pairs in ascending token order.
+  /// Stale, missing, duplicate or unsorted entries reject the whole selection.
+  ClaimPayoutBatch : (entries: vec struct { actor_id, u128 }) -> result (u128, LaunchpadError);
   /// Anyone may trigger it; the fees always go to the launch's treasury. Called by the treasury
   /// itself they come in the reply (which works for a program treasury, e.g. a multisig);
   /// otherwise they are sent, and a send that bounces waits for the treasury's `ClaimPayout`.
@@ -497,6 +501,10 @@ service Launchpad {
   query LaunchesPage : (offset: u32, limit: u32) -> vec actor_id;
   query NameTaken : (name: str) -> bool;
   query PausedBuys : () -> bool;
+  /// Inclusive start (zero initially). Consume 64 rows and use row 65 as the next start.
+  /// A zero amount marks an in-flight-only entry. A short page ends the scan.
+  query PayoutPage : (who: actor_id, start: actor_id) -> vec struct { actor_id, u128 };
+  /// Refuses more than 1,023 keys including pending sends. Use PayoutPage for large books.
   /// Every launch under which something is parked for `who`, with the amount (zero is the
   /// launch of refunds for launches that failed to spawn). `ClaimAllPayouts` pays the sum.
   query PayoutsOf : (who: actor_id) -> vec struct { actor_id, u128 };

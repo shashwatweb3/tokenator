@@ -841,31 +841,71 @@ fn recheck_c_m12_creator_powers_are_unchanged_on_new_classic_tokens() {
     println!("RECHECK M-12 new Classic token: unbounded mint, burn-any and a second admin still work for the creator (accepted, M-12); Kill is gone; roles are capped at 16");
 }
 
-/// Shapes the factory does not check: any `decimals`, a zero or foreign `admin_id`, a zero cap.
 #[test]
-fn recheck_c_unchecked_init_fields() {
+fn constructor_policy_classic_refunds_before_reserving_and_checks_supply() {
     let env = Env::new();
-    let mut odd = init("Odd One", "ODD1", CREATOR);
-    odd.decimals = 255;
-    let token = created_address(&env.create(CREATOR, &odd, ED));
-    assert_eq!(env.token_query::<u8>(token, "Decimals", ()), 255);
-    // The caller is recorded as creator, somebody else holds every role and the supply.
-    let other = created_address(&env.create(CREATOR, &init("Odd Two", "ODD2", HOLDER), ED));
-    assert_eq!(env.token_query::<Vec<ActorId>>(other, "Admins", ()), vec![actor(HOLDER)]);
-    assert_eq!(env.token_query::<U256>(other, "BalanceOf", actor(CREATOR)), U256::zero());
-    let coins = env.query::<Vec<(ActorId, Vec<(u64, OldMemeRecord)>)>>("MemeCoins", ());
-    assert_eq!(coins.len(), 1, "both are listed under the caller");
-    // Zero admin: the supply goes to the zero address and nobody holds a role.
-    let mut zero = init("Odd Three", "ODD3", CREATOR);
-    zero.admin_id = ActorId::zero();
-    let z = created_address(&env.create(CREATOR, &zero, ED));
-    assert_eq!(env.token_query::<U256>(z, "BalanceOf", ActorId::zero()), tokens(1_000));
-    // Zero supply and zero cap.
-    let mut empty = init("Odd Four", "ODD4", CREATOR);
-    empty.initial_supply = U256::zero();
-    empty.max_supply = U256::zero();
-    created_address(&env.create(CREATOR, &empty, ED));
-    println!("RECHECK unchecked Init fields: decimals 255, foreign admin, zero admin, zero cap all accepted");
+    let base = init("Odd One", "ODD1", CREATOR);
+    let factory_before = env.factory_balance();
+    for (bad, reason) in [
+        (OldInit { decimals: 78, ..base.clone() }, "BadDecimals"),
+        (OldInit { decimals: 255, ..base.clone() }, "BadDecimals"),
+        (OldInit { admin_id: ActorId::zero(), ..base.clone() }, "BadAdmin"),
+        (OldInit { admin_id: actor(HOLDER), ..base.clone() }, "BadAdmin"),
+        (OldInit { initial_supply: U256::zero(), max_supply: U256::zero(), ..base.clone() }, "SupplyError"),
+        (OldInit { initial_supply: U256::MAX, ..base.clone() }, "SupplyError"),
+    ] {
+        let before = env.balance(CREATOR);
+        let out = env.create(CREATOR, &bad, 3 * ED);
+        out.assert_err(reason);
+        assert!(out.events.is_empty());
+        assert_eq!(before - env.balance(CREATOR), out.spent);
+        assert_eq!(env.factory_balance(), factory_before);
+        assert!(env.query::<Vec<(ActorId, Vec<(u64, OldMemeRecord)>)>>("MemeCoins", ()).is_empty());
+    }
+    // The same name and symbol remain available. Mintable Classic may start at zero.
+    let empty = OldInit { decimals: 0, initial_supply: U256::zero(), max_supply: U256::one(), ..base };
+    let id = created_address(&env.create(CREATOR, &empty, ED));
+    assert_eq!(env.token_query::<u8>(id, "Decimals", ()), 0);
+    assert_eq!(env.token_query::<Vec<ActorId>>(id, "Admins", ()), vec![actor(CREATOR)]);
+    let mint = |to| env.call(id, CREATOR, "Vft", "Mint", (to, U256::one()), 0);
+    assert!(mint(actor(CREATOR)).decode::<bool>());
+    mint(actor(HOLDER)).assert_err("MaxSupplyReached");
+    assert_eq!(env.token_query::<U256>(id, "TotalSupply", ()), U256::one());
+
+    let mut full = init("Odd Two", "ODD2", CREATOR);
+    full.decimals = 77;
+    full.initial_supply = U256::MAX;
+    full.max_supply = U256::MAX;
+    let id = created_address(&env.create(CREATOR, &full, ED));
+    assert_eq!(env.token_query::<u8>(id, "Decimals", ()), 77);
+    env.call(id, CREATOR, "Vft", "Mint", (actor(HOLDER), U256::one()), 0).assert_err("NumericOverflow");
+    assert_eq!(env.token_query::<U256>(id, "TotalSupply", ()), U256::MAX);
+    assert_eq!(env.token_query::<U256>(id, "BalanceOf", actor(CREATOR)), U256::MAX);
+    assert_eq!(env.token_query::<U256>(id, "BalanceOf", actor(HOLDER)), U256::zero());
+}
+
+#[test]
+fn constructor_policy_direct_and_locked() {
+    let env = Env::new();
+    let base = init("Odd One", "ODD1", CREATOR);
+    let mut id = 8900u64;
+    let mut attempt = |route: &str, data: OldInit, reason: &str| {
+        id += 1;
+        let program = Program::from_binary_with_id(&env.sys, id, tokenator_vft::WASM_BINARY);
+        let mid = program.send_bytes(CREATOR, (String::from(route), data).encode());
+        let result = env.sys.run_next_block();
+        assert!(result.failed.contains(&mid));
+        assert!(result.log().iter().any(|l| l.reply_to() == Some(mid)
+            && String::from_utf8_lossy(l.payload()).contains(reason)));
+        assert!(!env.sys.is_active_program(program.id()));
+    };
+    for route in ["New", "NewLocked"] {
+        attempt(route, OldInit { decimals: 78, ..base.clone() }, "BadDecimals");
+        attempt(route, OldInit { admin_id: ActorId::zero(), ..base.clone() }, "BadAdmin");
+        attempt(route, OldInit { initial_supply: U256::zero(), max_supply: U256::zero(), ..base.clone() }, "SupplyError");
+        attempt(route, OldInit { initial_supply: U256::MAX, ..base.clone() }, "SupplyError");
+    }
+    attempt("NewLocked", OldInit { admin_id: actor(HOLDER), ..base }, "BadAdmin");
 }
 
 /// RCE-07 (producer side). Was: a token's admin, minter or burner list grew without bound, and
@@ -894,8 +934,7 @@ fn s3_rce07_a_role_holds_at_most_16_accounts() {
 /// Constructor and admin model, inverted (RCC-14). Was: no admin at all and zero constructor gas
 /// were accepted, and any one admin could remove the others and repoint the code at once. Now
 /// the constructor wants one admin (and optionally a nominee) and gas within its bounds; there is
-/// no `RemoveAdminFromFactory` and no `UpdateCodeId`. Unchanged (Info, not in the fix plan): a
-/// value attached to a query stays in the factory.
+/// no `RemoveAdminFromFactory` and no `UpdateCodeId`. A query also refuses attached value.
 #[test]
 fn recheck_c_constructor_and_admin_model() {
     let refused = |edit: &dyn Fn(&mut InitConfigFactory)| {
@@ -932,10 +971,67 @@ fn recheck_c_constructor_and_admin_model() {
     }
     assert_eq!(env.query::<Vec<ActorId>>("Admins", ()), vec![actor(ADMIN)]);
     assert_eq!(env.query::<CodeId>("MemeCodeId", ()), env.vft_code);
-    // Value sent with a query stays in the factory (Info, unchanged).
-    let factory_before = env.factory_balance();
-    assert!(env.factory(CREATOR, "MemNumber", (), 3 * UNITS).ok);
-    assert_eq!(env.factory_balance(), factory_before + 3 * UNITS, "value attached to a query is kept");
+    let before = env.factory_balance();
+    env.factory(CREATOR, "MemNumber", (), 3 * UNITS).assert_err("ValueNotAccepted");
+    assert_eq!(env.factory_balance(), before);
+}
+
+#[test]
+fn direct_constructors_reject_unintended_value() {
+    let env = Env::new();
+    let mut config = String::from("New").encode();
+    config.extend(InitConfigFactory {
+        meme_code_id: env.vft_code,
+        factory_admin_account: vec![actor(ADMIN)],
+        gas_for_program: GAS_FOR_PROGRAM,
+        gas_for_reply_deposit: MIN_GAS_FOR_REPLY_DEPOSIT,
+    }.encode());
+    let token = |name: &str| {
+        let mut payload = String::from(name).encode();
+        payload.extend(init("Pepe", "PEPE", CREATOR).encode());
+        payload
+    };
+    for (id, bytes, payload) in [
+        (8701u64, classic_factory::WASM_BINARY, config),
+        (8702u64, tokenator_vft::WASM_BINARY, token("New")),
+        (8703u64, tokenator_vft::WASM_BINARY, token("NewLocked")),
+    ] {
+        let program = Program::from_binary_with_id(&env.sys, id, bytes);
+        let before = env.balance(CREATOR);
+        let mid = program.send_bytes_with_value(CREATOR, payload, 3 * UNITS);
+        let result = env.sys.run_next_block();
+        assert!(result.failed.contains(&mid));
+        assert!(result.log().iter().any(|l| l.reply_to() == Some(mid)
+            && String::from_utf8_lossy(l.payload()).contains("ValueNotAccepted")));
+        assert!(!env.sys.is_active_program(program.id()));
+        assert_eq!(before - env.balance(CREATOR), result.spent_value());
+    }
+}
+
+#[test]
+fn nonpayable_calls_preserve_value_and_roles() {
+    let env = Env::new();
+    let token = created_address(&env.create(CREATOR, &init("Pepe", "PEPE", CREATOR), ED));
+    for (target, service, method, args) in [
+        (token, "Vft", "Name", ().encode()),
+        (token, "Vft", "GrantAdminRole", actor(OTHER).encode()),
+        (token, "Vft", "Transfer", (actor(OTHER), tokens(1)).encode()),
+        (env.factory, "MemeFactory", "MemeCoinsPage", (0u64, 1u32).encode()),
+        (env.factory, "MemeFactory", "PendingPayout", actor(CREATOR).encode()),
+    ] {
+        let before = env.balance(CREATOR);
+        let held = env.sys.balance_of(target);
+        let mut payload = encode_call(service, method, ());
+        payload.extend(args);
+        let id = env.sys.get_program(target).unwrap().send_bytes_with_value(CREATOR, payload, 3 * UNITS);
+        let block = env.sys.run_next_block();
+        let out = outcome(&block, id, target, service, method);
+        out.assert_err("ValueNotAccepted");
+        assert_paid(before, env.balance(CREATOR), &out, 0, method);
+        assert_eq!(held, env.sys.balance_of(target));
+    }
+    assert_eq!(env.token_query::<Vec<ActorId>>(token, "Admins", ()), vec![actor(CREATOR)]);
+    assert_eq!(env.token_query::<U256>(token, "BalanceOf", actor(OTHER)), U256::zero());
 }
 
 /// Value paths that the team's tests do not cover: several creations in one block, a large

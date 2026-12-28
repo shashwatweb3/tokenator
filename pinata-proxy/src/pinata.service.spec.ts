@@ -127,3 +127,15 @@ describe('PinataService.uploadFile', () => {
     );
   });
 });
+
+it('closure: abort reaches pin transport and prevents retries', async () => {
+  const abort = new AbortController();
+  const {service,calls} = serviceWith(async (_,init) => {
+    abort.abort();
+    expect(init.signal.aborted).toBe(true);
+    return json(429, {});
+  });
+  await expect(service.uploadFile(content,0,abort.signal)).rejects.toThrow();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].init.signal.aborted).toBe(true);
+});

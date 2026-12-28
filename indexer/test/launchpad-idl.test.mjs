@@ -349,8 +349,11 @@ test('AdminChange: only the ChangeCancelled run right before AdminAccepted in th
 
 test('AdminChange: expiresAt saturates at u32::MAX like the program; the change JSON is capped', async () => {
   const s = await mk()
-  await silent(() => s.batch(async (p) => { await p.handleLaunchpadEvent(queued(0, { LaunchFee: 1n }, 2 ** 32 - 10), info(1)) }))
-  assert.equal((await changeOf(s, '0')).expiresAt, 2 ** 32 - 1)
+  await silent(() => assert.rejects(s.batch(async (p, svc) => {
+    await p.handleLaunchpadEvent(queued(0, { LaunchFee: 1n }, 2 ** 32 - 10), info(1))
+    assert.equal((await svc.getAdminChange('0')).expiresAt, 2 ** 32 - 1)
+  }), /eta/))
+  assert.equal(await changeOf(s, '0'), undefined)
   const s2 = await mk()
   await silent(() => s2.batch(async (p, svc) => {
     await new LaunchpadHandler(LP).handle({ type: 'ChangeQueued', id: '5', kind: 'Gas', change: { x: 'y'.repeat(5000) }, eta: 1 }, info(1), svc)
@@ -549,4 +552,66 @@ test('an inconsistent early debit aborts the batch before balances are saved', a
   }), /Insufficient indexed balance/))
   assert.equal(s.store.t(AccountBalance).size, 0)
   assert.equal(await launchOf(s), undefined)
+})
+
+test('cross-block replay refuses an unbacked curve credit and retries from the last saved balance', async () => {
+  const s = await mk()
+  const transfer = (from, to, value) => vftEvent('Transfer', { from, to, value })
+  await silent(async () => {
+    await s.batch(async p => {
+      await p.handleLaunchpadEvent(lpEvent('Launched', launchedValue()), info(1), async () => 1)
+      await p.handleCoinEvent(transfer(LP, A, 7n), info(2, TOKEN))
+    })
+    await assert.rejects(s.batch(async p => {
+      await p.handleCoinEvent(transfer(A, B, 8n), info(3, TOKEN))
+    }), /Insufficient indexed balance/)
+    assert.equal([...s.store.t(AccountBalance).values()].some(b => b.address === B), false)
+    await s.batch(async p => {
+      await p.handleCoinEvent(transfer(A, B, 7n), info(3, TOKEN))
+    })
+  })
+  const balances = Object.fromEntries([...s.store.t(AccountBalance).values()].map(b => [b.address, b.balance]))
+  assert.deepEqual(balances, { [LP]: CURVE_SUPPLY + POOL_TOKENS - 7n, [A]: 0n, [B]: 7n })
+})
+
+test('a replacement block reloads coins restored behind a restarted negative cache', async () => {
+  const { getLocalStorage } = await import('../lib/processing/storage/local.storage.js')
+  const db = new FakeStore()
+  const first = await getLocalStorage(db, undefined, { from: 102, to: 104 })
+  assert.equal(await first.getCoin(TOKEN), undefined)
+  // The process started after a removal. Subsquid rolls the removal back before the next callback.
+  await db.save(new Coin({ id: TOKEN }))
+  const replacement = await getLocalStorage(db, undefined, { from: 101, to: 104 })
+  assert.equal((await replacement.getCoin(TOKEN))?.id, TOKEN)
+  const next = await getLocalStorage(db, undefined, { from: 105, to: 105 })
+  assert.equal(next, replacement)
+})
+
+test('range guard rejects derived expiry and Gear window overflow before any batch write', async () => {
+  const max = 2 ** 31 - 1
+  const s = await mk()
+  await silent(async () => {
+    await s.batch(p => p.handleLaunchpadEvent(queued(1, { LaunchFee: 1n }, max - ADMIN_GRACE_BLOCKS), info(1)))
+    assert.equal((await changeOf(s, '1')).expiresAt, max)
+    await assert.rejects(s.batch(p => p.handleLaunchpadEvent(queued(2, { LaunchFee: 1n }, max - ADMIN_GRACE_BLOCKS + 1), info(2))), /expiresAt/)
+    await assert.rejects(s.batch(p => p.handleLaunchpadEvent(lpEvent('Launched', launchedValue()), info(3), async () => max - 19)), /snipeUntilBlock/)
+  })
+  assert.equal(s.store.t(Coin).size, 0)
+  assert.equal(s.store.t(MemcoinFactoryEvent).size, 1)
+})
+
+test('range guard rejects unsafe u64 trade identity and out-of-range persisted counters atomically', async () => {
+  const bought = seq => lpEvent('Bought', { token: TOKEN, trader: A, seq, vara_in: 1n, fee: 0n, tokens_out: 1n, sold_after: 1n, escrow_after: 1n, price_after_e18: 1n })
+  assert.throws(() => parser.getEvent(bought(2n ** 53n + 1n)), /seq/)
+  const max = 2 ** 31 - 1
+  for (const [field, method] of [['seq','addCurveTrade'], ['lastSeq','addCurveLaunch'], ['tradeCount','addCurveLaunch'], ['blockNumber','addTransfer'], ['trades','addCurveCandle'], ['queuedBlock','addAdminChange']]) {
+    for (const value of [-1, max + 1, 1.5, NaN]) {
+      const store = new FakeStore()
+      const batch = new BatchService(store)
+      batch.addCoinUpdate(new Coin({ id: TOKEN }))
+      batch[method]({ id: 'bad', [field]: value })
+      await assert.rejects(batch.saveAll(), new RegExp(field))
+      assert.equal(store.t(Coin).size, 0)
+    }
+  }
 })

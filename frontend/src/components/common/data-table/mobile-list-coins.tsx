@@ -1,3 +1,4 @@
+import { TokenIdentity } from '@/components/common/token-identity'
 import { useState } from 'react'
 import {
 	type AlertContainerFactory,
@@ -108,6 +109,7 @@ export function MobileList({ data }: ContentLayoutProps) {
 										</div>
 										<div>
 											<span className="block max-w-[180px] truncate text-sm">{cleanLabel(i.name, NAME_MAX)}</span>
+				<TokenIdentity id={i.id} kind={i.kind} />
 											<div className="flex gap-1 text-sm">
 												{balance && <span>{format(balance)}</span>}
 												<span>{cleanLabel(i.symbol, SYMBOL_MAX)}</span>

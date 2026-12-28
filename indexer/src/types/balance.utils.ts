@@ -1,4 +1,4 @@
-import { AccountBalance, Coin } from "../model";
+import { AccountBalance, Coin, CoinKind } from "../model";
 
 /** Curve tokens: the launchpad and the pool hold supply but are not holders. */
 export function countsAsHolder(
@@ -9,6 +9,11 @@ export function countsAsHolder(
 }
 
 export function deductBalance(balance: AccountBalance, amount: bigint): void {
+  // Curve creation seeds the complete supply. Flooring a missing debit during
+  // replay while applying its credit would manufacture an indexed balance.
+  if (balance.coin?.kind === CoinKind.CURVE && balance.balance < amount) {
+    throw new Error("Insufficient indexed balance for curve debit");
+  }
   balance.balance -= amount;
   if (balance.balance < BigInt(0)) {
     balance.balance = BigInt(0);

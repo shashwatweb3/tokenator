@@ -49,6 +49,18 @@ export async function getMemeFactoryEventsParser(): Promise<MemeFactoryEventsPar
 export enum FactoryEventType {
   MemeCreated = "MemeCreated",
   MemeRemoved = "MemeRemoved",
+  AdminAdded = "AdminAdded",
+  AdminRemoved = "AdminRemoved",
+  CodeIdUpdatedSuccessfully = "CodeIdUpdatedSuccessfully",
+  GasUpdatedSuccessfully = "GasUpdatedSuccessfully",
+  GasForReplyDepositUpdated = "GasForReplyDepositUpdated",
+  SpawnFailed = "SpawnFailed",
+  SpawnPending = "SpawnPending",
+  ChangeQueued = "ChangeQueued",
+  ChangeApplied = "ChangeApplied",
+  ChangeCancelled = "ChangeCancelled",
+  AdminNominated = "AdminNominated",
+  AdminAccepted = "AdminAccepted",
 }
 
 export type MemeCreatedEvent = {
@@ -60,6 +72,7 @@ export type MemeCreatedEvent = {
 
 export type MemeRemovedEvent = {
   type: FactoryEventType.MemeRemoved;
+  removedBy: string;
   memeId: string;
 };
 
@@ -80,13 +93,18 @@ export type CreatedConfig = {
   tokenomics?: string | null;
 };
 
-export type FactoryEvent = MemeCreatedEvent | MemeRemovedEvent;
+// Additional factory signals are retained in the immutable event log only.
+type FactorySignal = {
+  type: Exclude<FactoryEventType, FactoryEventType.MemeCreated | FactoryEventType.MemeRemoved>;
+  details: unknown;
+};
+export type FactoryEvent = MemeCreatedEvent | MemeRemovedEvent | FactorySignal;
 
 export class MemeFactoryEventsParser {
   private sails?: Sails;
 
   async init() {
-    const idl = readFileSync("./assets/meme-factory.idl", "utf-8");
+    const idl = readFileSync("./assets/classic_factory.idl", "utf-8");
 
     const parser = await SailsIdlParser.new();
     this.sails = new Sails(parser);
@@ -101,7 +119,7 @@ export class MemeFactoryEventsParser {
     const serviceName = getServiceNamePrefix(payload);
     const functionName = getFnNamePrefix(payload);
     // A service or event the IDL does not name is not ours to decode.
-    if (!this.sails.services[serviceName]?.events?.[functionName]) {
+    if (serviceName !== "MemeFactory" || !this.sails.services[serviceName]?.events?.[functionName]) {
       return undefined;
     }
     const ev =
@@ -139,13 +157,18 @@ export class MemeFactoryEventsParser {
       }
       case "MemeRemoved": {
         const event = ev as {
+          removed_by: ActorId;
           meme_id: number | string;
         };
         return {
           type: FactoryEventType.MemeRemoved,
+          removedBy: event.removed_by.toString(),
           memeId: event.meme_id.toString(),
         };
       }
+    }
+    if (Object.prototype.hasOwnProperty.call(FactoryEventType, functionName)) {
+      return { type: functionName as FactorySignal["type"], details: ev };
     }
     return undefined;
   }

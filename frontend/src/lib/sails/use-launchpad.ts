@@ -1,7 +1,7 @@
 'use client'
 
 import { useApi } from '@gear-js/react-hooks'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { GearApi, HexString, decodeAddress } from '@gear-js/api'
 import { TransactionBuilder, ZERO_ADDRESS } from 'sails-js'
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
@@ -17,7 +17,7 @@ import { frozenTermsMismatch, launchPayment, parseLaunchpadConfig, termsKey, typ
 import { CONTRACT_ERRORS, ContractError, deferredBurnError, describeError, explainContractError, rawErrorText } from '@/lib/curve/errors'
 import { launchMetaError } from '@/lib/curve/launch-rules'
 import { checkRecoveryClaim, checkSale, withWalletCheck } from '@/lib/curve/redemption'
-import { heldPayouts } from '@/lib/curve/claims'
+import { payoutWindow, type HeldPayout } from '@/lib/curve/claims'
 import { INCLUSION_TIMEOUT_MS, INCLUSION_TIMEOUT_TEXT, REPLY_TIMEOUT_MS, replyTimeoutText, withTimeout } from '@/lib/timeout'
 import {
 	SubmitError,
@@ -33,7 +33,7 @@ import {
 type RawSigner = {
 	signRaw?: (raw: { address: string; data: string; type: 'bytes' }) => Promise<{ signature: string }>
 }
-type Signer = { address: string; decodedAddress: HexString; signer: unknown }
+type Signer = { address: string; decodedAddress: HexString; signer: unknown; assertActive: () => void }
 
 export const vouchersEnabled = () => CURVE_ENABLED && LAUNCHPAD.VOUCHER_API.length > 0
 
@@ -125,12 +125,14 @@ async function getVoucher(
 		address: account.decodedAddress,
 		timestamp,
 	})
+	account.assertActive()
 	const { signature } = await signRaw.call(account.signer, {
 		address: account.address,
 		data: utf8ToHex(message),
 		type: 'bytes',
 	})
 
+	account.assertActive()
 	return requestVoucher(
 		LAUNCHPAD.VOUCHER_API,
 		{
@@ -185,6 +187,7 @@ async function run<T>(
 	if (opts.beforeSign) {
 		await withTimeout(opts.beforeSign(), 30_000, 'Could not refresh the transaction. Review it again before signing.')
 	}
+	account.assertActive()
 	const { response, blockHash } = await withTimeout(
 		tx.signAndSend().catch((e: unknown) => {
 			throw new SubmitError(e instanceof Error ? e.message : typeof e === 'string' ? e : (JSON.stringify(e) ?? String(e)))
@@ -265,7 +268,21 @@ export const useLaunchpad = () => {
 	const canWrite = isReady && !!config
 	// Invalidate an in-progress review even when the original wallet later reconnects.
 	const generation = useRef(0)
-	useLayoutEffect(() => () => { generation.current++ }, [account?.address, account?.decodedAddress, api, canWrite])
+	// An old callback can also start *after* a switch. Bind it to the committed
+	// session so reading the latest generation cannot revive the old signer.
+	const session = useMemo(
+		() => ({ address: account?.address, decoded: account?.decodedAddress, signer: account?.signer, api, canWrite }),
+		[account?.address, account?.decodedAddress, account?.signer, api, canWrite]
+	)
+	const active = useRef<object | null>(null)
+	useLayoutEffect(() => {
+		active.current = session
+		const nextGeneration = generation.current + 1
+		return () => {
+			active.current = null
+			generation.current = nextGeneration
+		}
+	}, [session])
 
 	const deadline = useCallback(async () => {
 		if (!api) throw new Error('Cannot read the Gear block number')
@@ -273,10 +290,15 @@ export const useLaunchpad = () => {
 	}, [api])
 
 	const requireAccount = () => {
+		if (active.current !== session) throw new Error('The wallet or network changed. Review again before signing.')
 		if (!account) throw new Error('Connect a wallet first')
 		if (!program) throw new Error('Launchpad is not configured')
 		if (!canWrite) throw new Error('The launchpad has not answered yet. Try again in a moment.')
-		return { account, program }
+		const started = generation.current
+		const assertActive = () => {
+			if (generation.current !== started) throw new Error('The wallet or network changed. Review again before signing.')
+		}
+		return { account: { address: account.address, decodedAddress: account.decodedAddress, signer: account.signer, assertActive }, program }
 	}
 
 	const invalidate = (token?: HexString) => {
@@ -297,7 +319,7 @@ export const useLaunchpad = () => {
 			notify?: (message: string) => void,
 			reviewed?: LaunchpadTerms,
 			/** A fresh Turnstile token for the voucher request; used at most once. */
-			sponsorship?: { turnstileToken?: string }
+			sponsorship?: { turnstileToken?: string; approveOwnGas?: () => boolean }
 		): Promise<LaunchResult> => {
 			const { account, program } = requireAccount()
 			// The launchpad's own name, symbol, link and description rules: nothing it would refuse
@@ -329,12 +351,28 @@ export const useLaunchpad = () => {
 			// The message carries the launch fee, then the first buy (M-05); a voucher pays only gas.
 			const { value } = launchPayment(now, firstBuy)
 			const hash = await termsHash()
+			// Estimation and optional voucher issuance can cross a terms activation boundary.
+			const beforeSign = async () => {
+				const [version, latest, changes, height] = await Promise.all([
+					program.launchpad.termsVersion().withAddress(ZERO_ADDRESS).call(),
+					program.launchpad.config().withAddress(ZERO_ADDRESS).call(),
+					program.launchpad.queuedChanges().withAddress(ZERO_ADDRESS).call(),
+					programHeight(program.api),
+				])
+				if (Number(version) !== termsVersion || termsKey(parseLaunchpadConfig(latest)) !== termsKey(now) ||
+					applicableLaunchTermChanges(changes, height).length) {
+					queryClient.invalidateQueries({ queryKey: ['launchpad-config'] })
+					queryClient.invalidateQueries({ queryKey: ['launchpad-queued-changes'] })
+					throw new Error('Launch terms changed or a change is ready. Review again before signing.')
+				}
+			}
 			const send = (voucher?: HexString) =>
-				run(program.launchpad.launch(meta, hash, minTokensOut, now.launchFeeVara, termsVersion), account, { value, voucher })
+				run(program.launchpad.launch(meta, hash, minTokensOut, now.launchFeeVara, termsVersion), account, { value, voucher, beforeSign })
 
-			// Sponsorship is a courtesy: whatever goes wrong with it, a 402 from the voucher server
-			// included, the launch goes ahead unsponsored (re-check RCF-12). A wallet that really
-			// cannot pay the launch fee is then stopped by the gas estimate, before it signs.
+			const confirmPayer = () => {
+				account.assertActive()
+				if (!sponsorship?.approveOwnGas?.()) throw new Error('Launch stopped. Payment with your own gas was not approved.')
+			}
 			let voucher: HexString | undefined
 			let res: Awaited<ReturnType<typeof send>> | undefined
 			if (api && vouchersEnabled()) {
@@ -342,6 +380,7 @@ export const useLaunchpad = () => {
 					voucher = await getVoucher(api, account, notify, sponsorship?.turnstileToken)
 				} catch (e) {
 					notify?.(sponsorshipFallbackNotice(errorText(e)))
+					confirmPayer()
 				}
 			}
 			if (voucher) {
@@ -352,7 +391,8 @@ export const useLaunchpad = () => {
 					// queued. Any other failure (a cancelled signature, a lost reply) must not launch twice.
 					if (!isVoucherPaymentRefusal(e)) throw e
 					refusedVouchers.add(voucher.toLowerCase())
-					notify?.('The gas voucher could not be used. Continuing with your own gas.')
+					notify?.('The gas voucher could not be used.')
+					confirmPayer()
 					voucher = undefined
 				}
 			}
@@ -386,7 +426,7 @@ export const useLaunchpad = () => {
 			throw new ContractError(describeError(res.err))
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, api, canWrite]
+		[session, account, program, api, canWrite]
 	)
 
 	/** Finishes an LP burn that graduation deferred because RivrDEX had paused the LP token (P3-04). Anyone may call it. */
@@ -399,7 +439,7 @@ export const useLaunchpad = () => {
 			return BigInt(res.ok)
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	const buy = useCallback(
@@ -412,7 +452,7 @@ export const useLaunchpad = () => {
 			return unwrap(res)
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, deadline, canWrite]
+		[session, account, program, deadline, canWrite]
 	)
 
 	const sell = useCallback(
@@ -452,7 +492,7 @@ export const useLaunchpad = () => {
 			}
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, api, deadline, canWrite]
+		[session, account, program, api, deadline, canWrite]
 	)
 
 	const graduate = useCallback(
@@ -463,7 +503,7 @@ export const useLaunchpad = () => {
 			return unwrap(res)
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	const reconcile = useCallback(
@@ -474,7 +514,7 @@ export const useLaunchpad = () => {
 			return unwrap(res)
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	const unwind = useCallback(
@@ -485,7 +525,7 @@ export const useLaunchpad = () => {
 			return unwrap(res)
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	/**
@@ -501,7 +541,7 @@ export const useLaunchpad = () => {
 			return BigInt(unwrap(res))
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	/** Pays the wallet its share of the VARA reclaimed for a launch it redeemed from (`ClaimReclaimed`). */
@@ -523,7 +563,7 @@ export const useLaunchpad = () => {
 			}
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, api, canWrite]
+		[session, account, program, api, canWrite]
 	)
 
 	const claimCreatorFees = useCallback(
@@ -534,7 +574,7 @@ export const useLaunchpad = () => {
 			return BigInt(unwrap(res))
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	const claimPayout = useCallback(
@@ -545,7 +585,24 @@ export const useLaunchpad = () => {
 			return BigInt(unwrap(res))
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
+	)
+
+	const claimPayoutBatch = useCallback(
+		async (page: readonly HeldPayout[]) => {
+			const { account, program } = requireAccount()
+			try {
+				const entries = page.map(({ token, amount }): [HexString, bigint] => [token, amount])
+				const res = await run(program.launchpad.claimPayoutBatch(entries), account)
+				return BigInt(unwrap(res))
+			} finally {
+				queryClient.invalidateQueries({ queryKey: ['pending-payout'] })
+				queryClient.invalidateQueries({ queryKey: ['payouts-of'] })
+				queryClient.invalidateQueries({ queryKey: ['vara-balance'] })
+			}
+		},
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[session, account, program, canWrite]
 	)
 
 	/** Everything held for the wallet under every launch, in one reply (re-check RCB-02, RCF-04). */
@@ -558,7 +615,7 @@ export const useLaunchpad = () => {
 			return BigInt(unwrap(res))
 		},
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[account, program, canWrite]
+		[session, account, program, canWrite]
 	)
 
 	return {
@@ -576,6 +633,7 @@ export const useLaunchpad = () => {
 		reclaim,
 		claimReclaimed,
 		claimCreatorFees,
+		claimPayoutBatch,
 		claimPayout,
 		burnDeferredLp,
 		claimAllPayouts,
@@ -672,17 +730,20 @@ export const useReclaimedOwed = (token: HexString | undefined, who: HexString | 
 	})
 }
 
-/**
- * Every launch under which VARA is held for `who`, with the amount (`PayoutsOf`, re-check RCF-04):
- * small sell proceeds per launch, and under the zero token a failed launch's fee and first buy.
- */
+/** Keep every page on one finalized snapshot. A refresh starts again at zero. */
 export const usePayoutsOf = (who: HexString | undefined) => {
 	const { program, isReady } = useLaunchpad()
-	return useQuery({
-		queryKey: ['payouts-of', who],
+	return useInfiniteQuery({
+		queryKey: ['payouts-of', who, 'pages'],
 		enabled: isReady && !!who,
-		refetchInterval: CURVE.QUOTE_POLL_MS * 2,
-		queryFn: async () => heldPayouts(await program!.launchpad.payoutsOf(who!).withAddress(ZERO_ADDRESS).call()),
+		initialPageParam: { start: ZERO_ADDRESS as HexString, block: undefined as HexString | undefined },
+		queryFn: async ({ pageParam: { start, block } }) => {
+			const at = block ?? (await program!.api.rpc.chain.getFinalizedHead()).toHex()
+			const rows = await program!.launchpad.payoutPage(who!, start).withAddress(ZERO_ADDRESS).atBlock(at).call()
+			return { ...payoutWindow(rows, start), at }
+		},
+		getNextPageParam: page => page.next ? { start: page.next, block: page.at } : undefined,
+		refetchInterval: query => (query.state.data?.pages.length ?? 0) <= 1 ? CURVE.QUOTE_POLL_MS * 2 : false,
 	})
 }
 

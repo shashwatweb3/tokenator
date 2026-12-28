@@ -23,7 +23,7 @@ const nm = (name: string) => cleanLabel(name, NAME_MAX)
 
 /** Tickers are not unique, so every feed shows the token's short address beside the symbol. */
 function Addr({ id, className }: { id: string; className?: string }) {
-	return <span className={cn('shrink-0 text-[10px] font-normal tabular-nums opacity-60', className)}>{shortAddress(id)}</span>
+	return <span className={cn('shrink-0 text-[10px] font-normal tabular-nums opacity-60', className)} title={id}>Curve · {shortAddress(id)}</span>
 }
 
 function sortTokens(tokens: BoardToken[], sort: Sort) {

@@ -6,6 +6,7 @@ import { readFileSync } from "fs";
 import { config } from "../../config";
 
 let storage: LocalStorage | undefined;
+let lastBatchEnd: number | undefined;
 
 /** Resolves the factory address when FACTORY_PROGRAM is not set (opt-in DNS lookup). */
 export type FactoryResolver = () => Promise<string | undefined>;
@@ -15,11 +16,15 @@ const BALANCES_CHUNK = 1000;
 
 export async function getLocalStorage(
   store: Store,
-  resolveFactory?: FactoryResolver
+  resolveFactory?: FactoryResolver,
+  range?: { from: number; to: number }
 ): Promise<LocalStorage> {
-  if (storage === undefined) {
+  // A restarted process may have loaded the registry after a hot removal.
+  // Once the processor rewinds, previously absent coins can exist again.
+  if (!storage || (range && lastBatchEnd !== undefined && range.from <= lastBatchEnd)) {
     storage = new LocalStorage(store, resolveFactory);
   }
+  lastBatchEnd = range?.to;
   storage.setStore(store);
   // A failed init (no factory address yet, a changed launchpad id) is retried, never skipped.
   await storage.waitInit();
@@ -34,8 +39,7 @@ export class LocalStorage implements IStorage {
   private factory: Factory | undefined;
   // address -> Coin (per batch)
   private coins: Record<string, Coin> = {};
-  // Every coin id this process has seen, for good: a superset of the coin table (a coin is never
-  // taken out, so a rolled-back removal cannot hide it). Any program on the chain can send events
+  // Superset of coin ids on this forward run, refreshed on rewind. Any program can send events
   // to the zero address; a source outside this set costs no query.
   private knownCoins = new Set<string>();
   // Coins removed in this batch: the row is still in the database until the batch is saved.

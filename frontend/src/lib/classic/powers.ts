@@ -16,7 +16,7 @@ export type ClassicPower = { role: 'Minter' | 'Burner' | 'Admin'; holders: strin
 
 /** Shown when the roles cannot be read from the chain. */
 export const CLASSIC_POWERS_NOTICE =
-	'Classic tokens keep their creator’s roles. Whoever holds them can mint new tokens up to the max supply, burn tokens from any holder’s balance, change the token’s image, links and description, grant roles to others, and shut the token program down. Check who holds these roles before you trust this token.'
+	'Current powers are unknown. Depending on the code, role holders may mint, burn tokens from any holder, change the image, links and description or grant roles. Older versions may also allow shutdown.'
 
 export function classicPowers(r: ClassicRoles): ClassicPower[] {
 	const mintable = r.maxSupply > r.totalSupply ? r.maxSupply - r.totalSupply : BigInt(0)
@@ -32,7 +32,7 @@ export function classicPowers(r: ClassicRoles): ClassicPower[] {
 		powers.push({
 			role: 'Admin',
 			holders: r.admins,
-			can: 'can change the image, links and description, grant mint, burn and admin roles, and shut the token program down',
+			can: 'can change the image, links and description, and grant mint, burn and admin roles',
 		})
 	return powers
 }

@@ -706,8 +706,7 @@ fn g3_sub_deposit_excess() {
 }
 
 /// RemoveMeme (instant, OD-6): what it does and does not do. G4 (RCC-08): it frees the name
-/// and symbol, so the name can be created again. G3-C-04 (value attached to a query is kept) is
-/// not this stream's: recorded only.
+/// and symbol, so the name can be created again. Paid queries must refund their value.
 #[test]
 fn g3_remove_meme() {
     let env = Env::new();
@@ -734,13 +733,10 @@ fn g3_remove_meme() {
     assert!(t3 != t1 && t3 != ActorId::zero());
     assert_eq!(env.query::<Option<u64>>("MemeIdOf", t3), Some(3));
     assert!(env.query::<bool>("NameTaken", "Pepe".to_string()));
-    // G3-C-04, recorded only: value attached to a query is kept by the factory.
     let before = env.factory_balance();
-    let ok = env.factory(CREATOR, "MemNumber", (), 3 * UNITS).ok;
-    println!("G3 value attached to MemNumber: ok {ok}; factory {:+}", env.factory_balance() as i128 - before as i128);
-    let before = env.factory_balance();
-    let ok = env.factory(CREATOR, "MemeCoinsPage", (0u64, 1u32), 2 * UNITS).ok;
-    println!("G3 value attached to MemeCoinsPage: ok {ok}; factory {:+}", env.factory_balance() as i128 - before as i128);
+    env.factory(CREATOR, "MemNumber", (), 3 * UNITS).assert_err("ValueNotAccepted");
+    env.factory(CREATOR, "MemeCoinsPage", (0u64, 1u32), 2 * UNITS).assert_err("ValueNotAccepted");
+    assert_eq!(env.factory_balance(), before);
 }
 
 /// RCC-08 now: what holding a name costs, and how it is freed. `Kill` is gone, so the deposit

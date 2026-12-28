@@ -99,9 +99,9 @@ const tokenFields = z
 		decimals: z.nullable(
 			z
 				.number()
-				.min(1, { message: 'Min number of decimals is 1' })
-				.max(100, { message: 'Max number of decimals is 100' })
-				.positive()
+				.int()
+				.min(0)
+				.max(77, { message: 'One whole token must fit in U256 (at most 77 decimals)' })
 				.nullable()
 				.refine((val) => val !== null, { message: 'Required' })
 				.transform((value) => value ?? null)
@@ -162,10 +162,22 @@ const tokenFields = z
 		),
 	})
 
+// Convert whole-token form values exactly once. Never round or truncate for SCALE.
+export function classicUnits(amount: number | null, decimals: number | null) {
+	if (amount === null || !Number.isSafeInteger(amount) || amount <= 0 ||
+		decimals === null || !Number.isInteger(decimals) || decimals < 0 || decimals > 77) return null
+	const units = BigInt(amount) * BigInt(10) ** BigInt(decimals)
+	return units < (BigInt(1) << BigInt(256)) ? units.toString() : null
+}
+
 export const createTokenSchema = tokenFields
-	.refine((data) => data.decimals && data.decimals > 0, {
-		message: 'Decimals cannot be less than 0',
-		path: ['decimals'],
+	.refine(({ decimals }) => decimals !== null, { message: 'Required', path: ['decimals'] })
+	.superRefine((data, ctx) => {
+		if (data.decimals === null) return
+		for (const field of ['initial_supply', 'max_supply'] as const) {
+			if (classicUnits(data[field], data.decimals) === null)
+				ctx.addIssue({ code: 'custom', path: [field], message: 'Enter a whole supply that fits U256 at this precision' })
+		}
 	})
 	.refine(
 		(data) =>

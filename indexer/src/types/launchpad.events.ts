@@ -194,6 +194,12 @@ export type LaunchpadEvent = LaunchpadTokenEvent | LaunchpadAdminEvent;
 
 const b = (v: unknown) => safeUnwrapToBigInt(v as string | number | bigint | null) ?? 0n;
 const n = (v: unknown) => Number(v);
+// Do not round a u64 into another trade's identity before deduplication.
+function sequence(value: unknown): number {
+  const seq = Number(value);
+  if (!Number.isSafeInteger(seq) || seq < 0) throw new RangeError("Unsafe launchpad seq");
+  return seq;
+}
 const s = (v: unknown) => String(v);
 /**
  * Unit enum variants decode as a bare string in sails-js; data variants as `{ Name: ... }`.
@@ -500,7 +506,7 @@ export class LaunchpadEventsParser {
         return {
           type: LaunchpadEventType.Bought,
           token,
-          seq: n(e.seq),
+          seq: sequence(e.seq),
           trader: s(e.trader),
           vara: b(e.vara_in),
           tokens: b(e.tokens_out),
@@ -513,7 +519,7 @@ export class LaunchpadEventsParser {
         return {
           type: LaunchpadEventType.Sold,
           token,
-          seq: n(e.seq),
+          seq: sequence(e.seq),
           trader: s(e.trader),
           vara: b(e.vara_out),
           tokens: b(e.tokens_in),
@@ -525,9 +531,9 @@ export class LaunchpadEventsParser {
       case LaunchpadEventType.Ready:
         return { type: LaunchpadEventType.Ready, token, escrow: b(e.escrow), poolVara: b(e.pool_vara) };
       case LaunchpadEventType.TradeStuck:
-        return { type: LaunchpadEventType.TradeStuck, token, seq: n(e.seq) };
+        return { type: LaunchpadEventType.TradeStuck, token, seq: sequence(e.seq) };
       case LaunchpadEventType.Reconciled:
-        return { type: LaunchpadEventType.Reconciled, token, seq: n(e.seq), committed: Boolean(e.committed) };
+        return { type: LaunchpadEventType.Reconciled, token, seq: sequence(e.seq), committed: Boolean(e.committed) };
       case LaunchpadEventType.GraduationStep:
         return { type: LaunchpadEventType.GraduationStep, token, step: variant(e.step) };
       case LaunchpadEventType.GraduationFailed:

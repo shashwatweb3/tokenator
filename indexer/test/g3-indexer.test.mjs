@@ -250,3 +250,40 @@ test('robustness: truncated and extended factory and token payloads never throw 
   console.log(`G3 robustness: ${n - 10} truncated/extended factory and token payloads; errors out of the processor: ${JSON.stringify(errors)}`)
   assert.deepEqual(errors, {})
 })
+
+test('Classic history preserves delisting, name reuse, governance and spawn signals', async () => {
+  const { MemcoinFactoryEvent } = await lib('model/index.js')
+  const s = await mk()
+  const admin = addr(3), old = addr(4), next = addr(5)
+  const events = [
+    ['ChangeQueued', u(7, 8), Buffer.from([0]), b32(admin), u(12, 4)],
+    ['ChangeApplied', u(7, 8)], ['ChangeCancelled', u(8, 8)],
+    ['AdminNominated', none, u(0, 4)], ['AdminAccepted', b32(admin), b32(next)],
+    ['GasUpdatedSuccessfully', b32(admin), u(30000000000n, 8)],
+    ['GasForReplyDepositUpdated', b32(admin), u(10000000000n, 8)],
+    ['SpawnFailed', b32(admin), u(55, 16), str('failed')],
+    ['SpawnPending', b32(admin), b32(next), u(2n ** 100n, 16)],
+  ]
+  await silent(async () => {
+    await s.batch(async route => {
+      await route(memeCreated(1, old, 'Moon', admin), info(1, NEW_FACTORY))
+      await route(memeRemoved(admin, 1), info(2, NEW_FACTORY))
+    })
+    await s.batch(async route => {
+      await route(memeCreated(2, next, 'Moon', admin), info(3, NEW_FACTORY))
+      for (const [i, [name, ...args]] of events.entries()) {
+        await route(hex(Buffer.concat([str('MemeFactory'), str(name), ...args])), info(i+4, NEW_FACTORY))
+      }
+    })
+  })
+  const history = [...s.store.t(MemcoinFactoryEvent).values()].map(row => JSON.parse(row.raw))
+  assert.deepEqual(history.map(e => e.type), ['MemeCreated', 'MemeRemoved', 'MemeCreated', ...events.map(e => e[0])])
+  assert.ok(history.every(e => e.factoryProgram === NEW_FACTORY))
+  assert.equal(history[0].address, old)
+  assert.equal(history[1].memeId, history[0].memeId)
+  assert.equal(history[1].removedBy, admin)
+  assert.equal(history[2].address, next)
+  assert.equal(history[0].config.name, history[2].config.name)
+  assert.equal(BigInt(history.at(-1).details.value), 2n ** 100n)
+  assert.deepEqual([...s.store.t(Coin).keys()], [next])
+})

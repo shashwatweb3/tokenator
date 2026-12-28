@@ -216,15 +216,17 @@ test('a launchpad event the IDL names but cannot decode is fatal', async () => {
   }))
 })
 
-test('handler errors stay isolated, are counted, and the batch says so at error level', async () => {
+test('creation failure aborts replay while non-creation handler errors remain isolated and counted', async () => {
   const s = await mk()
   const parser = await getLaunchpadEventsParser()
   const coinParser = await getCoinEventsParser()
   const boom = { handle: async () => { throw new Error('boom') } }
   const lines = await silent(() => s.batch(async (svc) => {
     const p = new EventsProcessing(svc, undefined, coinParser, parser, boom)
-    assert.equal(await p.handleLaunchpadEvent(launchedPayload('N', ''), info(1, LP)), null)
-    assert.equal(await p.handleLaunchpadEvent(launchedPayload('N', ''), info(2, LP)), null)
+    await assert.rejects(p.handleLaunchpadEvent(launchedPayload('N', ''), info(1, LP)), /boom/)
+    const pause = hex(Buffer.concat([str('Launchpad'), str('BuysPausedSet'), Buffer.from([1])]))
+    assert.equal(await p.handleLaunchpadEvent(pause, info(1, LP)), null)
+    assert.equal(await p.handleLaunchpadEvent(pause, info(2, LP)), null)
     // a curve token event coin.idl does not know (TransfersUnlocked) is recorded: not an error, not unknown (P3-14)
     assert.deepEqual(await p.handleCoinEvent(hex(Buffer.concat([str('Vft'), str('TransfersUnlocked')])), info(3)), { type: 'TransfersUnlocked' })
     assert.equal(await p.handleCoinEvent(hex(Buffer.concat([str('Nope'), str('Transfer')])), info(3)), null)

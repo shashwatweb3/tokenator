@@ -138,7 +138,7 @@ export class VoucherRefused extends Error {
 
 /** What the creator is told when a launch cannot be sponsored: the launch goes ahead on their own gas. */
 export const sponsorshipFallbackNotice = (reason: string) =>
-	`Free gas is not available for this launch: ${reason.slice(0, 120)}. You can still launch by paying your own gas; your wallet now asks you to sign the launch.`
+	`Free gas is not available for this launch: ${reason.slice(0, 120)}. You can still launch by paying your own gas if you confirm.`
 
 const VOUCHER_ID = /^0x[0-9a-f]{64}$/
 

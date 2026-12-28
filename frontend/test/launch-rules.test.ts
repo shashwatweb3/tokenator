@@ -19,7 +19,7 @@ import {
 	symbolReserved,
 	TICKER_AFFIXES,
 } from '@/lib/curve/launch-rules'
-import { createCurveTokenSchema, createTokenSchema } from '@/components/sections/tokens/create-token/schema'
+import { classicUnits, createCurveTokenSchema, createTokenSchema } from '@/components/sections/tokens/create-token/schema'
 import { CONTRACT_ERRORS, explainContractError } from '@/lib/curve/errors'
 
 // The vectors of contracts/launchpad/launchpad/tests/audit_2026_12_03.rs (contract c5a4b21).
@@ -278,6 +278,15 @@ describe('the create form mirrors the launchpad launch checks (M-07, P2C-07, P2C
 				...over,
 			}).success
 		expect(classic({})).toBe(true)
+		expect(classic({ decimals: 0 })).toBe(true)
+		expect(classic({ decimals: 76, initial_supply: 2, max_supply: 11 })).toBe(true)
+		expect(classic({ decimals: 76, initial_supply: 2, max_supply: 12 })).toBe(false)
+		for (const decimals of [null, -1, 1.5, 77, 78, 255]) expect(classic({ decimals })).toBe(false)
+		expect(classicUnits(1, 77)).toBe('1' + '0'.repeat(77))
+		expect(classicUnits(2, 77)).toBeNull()
+		expect(classicUnits(1, 78)).toBeNull()
+		expect(classicUnits(2.5, 0)).toBeNull()
+		expect(classicUnits(123, 0)).toBe('123')
 		// `Gear` (and its look-alike `9ear`) is an ordinary word and a fine name since RCC-03; it stays
 		// refused as a symbol.
 		expect(classic({ name: '9ear' })).toBe(true)

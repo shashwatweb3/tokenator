@@ -91,7 +91,7 @@ describe('M-05: every launch pays the launch fee, and the UI says so', () => {
 		// sponsorship failure gets the fallback notice; the gas estimate stops a wallet that cannot pay.
 		expect(hook).not.toMatch(/LAUNCH_FEE_UNFUNDED\)\s*throw/)
 		expect(hook).not.toMatch(/Not launched: \$\{e\.message\}/)
-		expect(hook).toMatch(/voucher = await getVoucher\(api, account, notify, sponsorship\?\.turnstileToken\)\s*\} catch \(e\) \{\s*notify\?\.\(sponsorshipFallbackNotice\(errorText\(e\)\)\)\s*\}/)
+		expect(hook).toMatch(/voucher = await getVoucher\(api, account, notify, sponsorship\?\.turnstileToken\)\s*\} catch \(e\) \{\s*notify\?\.\(sponsorshipFallbackNotice\(errorText\(e\)\)\)\s*confirmPayer\(\)\s*\}/)
 	})
 })
 

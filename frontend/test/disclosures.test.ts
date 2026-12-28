@@ -146,7 +146,7 @@ describe('Owner decisions 17 and 18: graduation delay, stuck pools, no withdrawa
 		expect(STUCK_POOL_RISK).not.toMatch(/before the unwind/)
 		expect(NO_WITHDRAWAL).toMatch(/^The contract has no withdrawal function\. No admin can take a launch’s VARA, the contract’s reserve or VARA sent to it by mistake\.$/)
 		// Re-check RCB-02 with OD-1: partial sells below the deposit are refused, held amounts are claimed across launches.
-		expect(SMALL_AMOUNTS).toMatch(/smaller than Vara’s existential deposit cannot be sent.*A sell that would pay less than the deposit is refused unless it sells the whole balance.*across all launches at once, once it adds up to the deposit; a smaller remainder stays in the contract/)
+		expect(SMALL_AMOUNTS).toMatch(/smaller than Vara’s existential deposit cannot be sent.*A sell that would pay less than the deposit is refused unless it sells the whole balance.*up to 1,023 pending entries.*up to 64 entries.*cannot be paid until a qualifying batch exists/)
 		// G5-FE-03 (v6): only trade and refund payouts add up across launches (`ClaimAllPayouts` sums
 		// `payouts`); creator fees and a reclaimed share are claimed per launch from the deposit up.
 		expect(SMALL_AMOUNTS).toMatch(/such a payout, and any other trade or refund payout below the deposit, is kept/)
@@ -157,9 +157,9 @@ describe('Owner decisions 17 and 18: graduation delay, stuck pools, no withdrawa
 		expect(CONTRACT_ERRORS.BelowExistentialDeposit).toMatch(/combine pending trade and refund payouts across launches.*Creator fees and recovered pool shares must each reach the deposit separately for each launch/)
 	})
 
-	it('all four are in the terms, under v7, and the stuck-pool risk is in the graduation FAQ', () => {
+	it('all four are in the terms, under v8, and the stuck-pool risk is in the graduation FAQ', () => {
 		const text = termsText()
-		expect(TERMS_VERSION).toBe('tokenator-curve-terms-v7')
+		expect(TERMS_VERSION).toBe('tokenator-curve-terms-v8')
 		expect(text).toMatch(/beta software.*lose everything.*public contract/)
 		expect(text).toMatch(/higher purchase price.*Rounding can leave you with zero now.*successful pool recovery/)
 		for (const s of [GRADUATION_DELAY_RISK, STUCK_POOL_RISK, NO_WITHDRAWAL, SMALL_AMOUNTS]) expect(text).toContain(s)

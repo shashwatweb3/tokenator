@@ -5,11 +5,11 @@ import dynamic from 'next/dynamic'
 import Image from 'next/image'
 import { useAtom } from 'jotai'
 
-import { ICreateTokenForm } from './schema'
+import { classicUnits, ICreateTokenForm } from './schema'
 import { useAlert } from '@gear-js/react-hooks'
 import { createdTokenAtom, launchModeAtom, stepAtom } from '.'
 import { Created } from './created'
-import { cn, getGatewayUrl, parseUnits, uploadToIpfs } from '@/lib/utils'
+import { cn, getGatewayUrl, uploadToIpfs } from '@/lib/utils'
 import { useMessages, useResolveSpawn } from '@/lib/sails/use-send-message-factory'
 import { ClassicSpawnPendingError, spawnResolutionText } from '@/lib/sails/classic-tx'
 import { useAuth } from '@/lib/hooks/use-auth'
@@ -20,7 +20,7 @@ import { formatTokens, formatVara, minOutWithSlippage, parseVara } from '@/lib/c
 import { quoteFirstBuy } from '@/lib/curve/math'
 import { CURVE, CURVE_ENABLED, TURNSTILE_SITE_KEY } from '@/lib/consts'
 import { POOL_RISK, raiseSplitText } from '@/lib/curve/disclosures'
-import { formatBps, launchPayment, raiseSplit } from '@/lib/curve/terms'
+import { formatBps, launchPayment, raiseSplit, termsKey } from '@/lib/curve/terms'
 import { graduationTermsText, launchFeeText, sponsoredLaunchText } from '@/lib/curve/disclosures'
 import { approxDuration, bindingCap, buyCapError, capText, firstBuyCaps, firstBuyMaxGross } from '@/lib/curve/caps'
 import Link from 'next/link'
@@ -55,7 +55,7 @@ export const ConfirmCreate = ({ data }: Props) => {
 	const [isCreated, setIsCreated] = useState(false)
 	const [imageLink, setImageLink] = useState('')
 	const [firstBuy, setFirstBuy] = useState('')
-	const [acceptTerms, setAcceptTerms] = useState(false)
+	const [accepted, setAccepted] = useState<object | null>(null)
 	// A Classic creation the factory reported as `SpawnPending` (G3-FE-05): settled with `ResolveSpawn`.
 	const [pendingSpawn, setPendingSpawn] = useState<{ program: `0x${string}`; text: string } | undefined>()
 	const [resolving, setResolving] = useState(false)
@@ -77,8 +77,15 @@ export const ConfirmCreate = ({ data }: Props) => {
 	// The image already pinned in this session, so a retried signature does not upload it again.
 	const [uploaded, setUploaded] = useState<{ file: File; url: string } | undefined>(undefined)
 
+	// A previous check cannot authorize a changed payment, signer or frozen terms.
+	const key = curve && curveConfig ? termsKey(curveConfig) : undefined
+	const review = React.useMemo(
+		() => ({ key, wallet: walletAccount?.decodedAddress, firstBuy, slippageBps }),
+		[key, walletAccount?.decodedAddress, firstBuy, slippageBps]
+	)
+	const acceptTerms = accepted === review
 	const onCreate = async () => {
-		if (!data) return
+		if (!data || (curve && !acceptTerms)) return
 		if (!walletAccount) {
 			alert.error('Connect a wallet first')
 			return
@@ -125,7 +132,10 @@ export const ConfirmCreate = ({ data }: Props) => {
 					minTokensOut,
 					(message) => alert.info(message),
 					curveConfig,
-					{ turnstileToken: voucherToken || undefined }
+					{
+						turnstileToken: voucherToken || undefined,
+						approveOwnGas: () => window.confirm('Sponsorship is unavailable. Pay gas from your wallet in addition to the launch fee and any initial buy?'),
+					}
 				).finally(() => {
 					// Spent or not, the next try asks the widget for a new token.
 					if (Turnstile && sponsored) setVoucherRound((n) => n + 1)
@@ -141,11 +151,11 @@ export const ConfirmCreate = ({ data }: Props) => {
 				return
 			}
 
-			const decimals = data.decimals || 0
-			// parsing here and not in the schema,
-			// because the schema values are being set to come back to previous step
-			const inititalSupply = parseUnits(data.initial_supply?.toString() || '0', decimals).toString()
-			const maxSupply = parseUnits(data.max_supply?.toString() || '0', decimals).toString()
+			const decimals = data.decimals
+			const initialSupply = classicUnits(data.initial_supply, decimals)
+			const maxSupply = classicUnits(data.max_supply, decimals)
+			if (decimals === null || !initialSupply || !maxSupply || BigInt(initialSupply) > BigInt(maxSupply))
+				throw new Error('Check token precision and supply before signing.')
 
 			const sendMessageResult = await sendMessage('createFungibleProgram', {
 				name: data.name,
@@ -153,7 +163,7 @@ export const ConfirmCreate = ({ data }: Props) => {
 				decimals,
 				description: data.description,
 				external_links,
-				initial_supply: inititalSupply,
+				initial_supply: initialSupply,
 				max_supply: maxSupply,
 				admin_id: walletAccount.decodedAddress,
 			})
@@ -462,7 +472,7 @@ export const ConfirmCreate = ({ data }: Props) => {
 											<input
 												type="checkbox"
 												checked={acceptTerms}
-												onChange={(e) => setAcceptTerms(e.target.checked)}
+												onChange={(e) => setAccepted(e.target.checked ? review : null)}
 												className="mt-1 size-4 accent-primary"
 											/>
 											<span className="text-[#FDFDFD]/80">

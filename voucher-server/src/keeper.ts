@@ -1835,7 +1835,7 @@ export class Keeper {
 		}
 		const withheld = [...this.unwindWithheld].filter(([, until]) => now < until).map(([t]) => t)
 		if (withheld.length) {
-			out.push(`${withheld.length} launch(es) at their listing deadline after an obstructed graduation, unwind withheld for an operator: ${withheld.slice(0, 5).join(', ')}`)
+			out.push(`${withheld.length} launch(es) eligible for unwind after an obstructed graduation, unwind withheld for an operator: ${withheld.slice(0, 5).join(', ')}`)
 		}
 		const stalled = [...this.progress]
 			.filter(([, p]) => p.sends > 0 && this.lastHead - p.since >= this.o.stallBlocks)

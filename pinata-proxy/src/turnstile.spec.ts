@@ -20,6 +20,7 @@ describe('verifyTurnstile', () => {
       TURNSTILE_VERIFY_URL,
       { secret: 'sec', response: 'tok', remoteip: '203.0.113.7' },
       expect.any(Number),
+      undefined,
     );
   });
 

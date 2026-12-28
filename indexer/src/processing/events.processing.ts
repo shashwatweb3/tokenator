@@ -32,7 +32,7 @@ import { HexString } from "../types";
 import { LaunchpadEvent, LaunchpadEventsParser, LaunchpadEventType } from "../types/launchpad.events";
 import { LaunchpadHandler } from "./launchpad/launchpad.handler";
 import { toRawJson } from "../sanitize";
-import { BridgeEvent } from "../model";
+import { BridgeEvent, CoinKind } from "../model";
 import { BridgeEventData, describeBridgeEvent, parseBridgeEvent } from "../types/wvara.events";
 
 const factoryEventsToHandler: Partial<
@@ -189,6 +189,7 @@ export class EventsProcessing {
       await this.launchpadHandler.handle(event, launchInfo, this.entitiesService);
       return event;
     } catch (e) {
+      if (event.type === LaunchpadEventType.Launched) throw e;
       this.dropped.launchpad += 1;
       console.error(`${blockNumber}-${messageId}: error handling launchpad event`, e);
       return null;
@@ -291,24 +292,14 @@ export class EventsProcessing {
           event.type
         }\n${toRawJson(event)}`
       );
-      await this.entitiesService
-        .addEvent({
-          blockNumber: eventInfo.blockNumber,
-          timestamp: eventInfo.timestamp,
-          type: event.type,
-          raw: event,
-          txHash: eventInfo.txHash,
-        })
-        .catch((err) =>
-          console.error(`${blockNumber}-${messageId}: error adding event`, err)
-        );
+      // Keep the actual emitter alongside the factory-local ID. Delisting
+      // removes active rows, never the original listing and removal history.
+      await this.entitiesService.addEvent({
+        blockNumber, timestamp: eventInfo.timestamp, type: event.type,
+        raw: { factoryProgram: eventInfo.source, ...event }, txHash: eventInfo.txHash,
+      });
       const eventHandler = factoryEventsToHandler[event.type];
-      if (!eventHandler) {
-        console.warn(
-          `${blockNumber}-${messageId}: no event handlers found for ${event.type}`
-        );
-        return null;
-      }
+      if (!eventHandler) return event;
       await eventHandler.handle(event, eventInfo, this.entitiesService);
       return event;
     } catch (e) {
@@ -323,8 +314,12 @@ export class EventsProcessing {
 
   async handleCoinEvent(
     payload: HexString,
-    eventInfo: EventInfo
+    eventInfo: EventInfo,
+    kind?: CoinKind
   ): Promise<CoinEvent | null> {
+    // The configured launchpad registered this token and seeded its supply.
+    // Never commit a partial transfer or skip a failed curve balance update.
+    const curve = (kind ?? (await this.entitiesService.getCoin(eventInfo.source))?.kind) === CoinKind.CURVE;
     const { blockNumber, messageId } = eventInfo;
     try {
       const event = this.coinParser.getCoinEvent(payload);
@@ -345,9 +340,10 @@ export class EventsProcessing {
           raw: CURVE_TOKEN_EVENTS.has(event.type) ? { ...event, token: eventInfo.source } : event,
           txHash: eventInfo.txHash,
         })
-        .catch((err) =>
-          console.error(`${blockNumber}-${messageId}: error adding event`, err)
-        );
+        .catch((err) => {
+          if (curve) throw err;
+          console.error(`${blockNumber}-${messageId}: error adding event`, err);
+        });
       console.log(
         `${blockNumber}-${messageId}: detected event: ${
           event.type
@@ -363,6 +359,7 @@ export class EventsProcessing {
       await eventHandler.handle(event, eventInfo, this.entitiesService);
       return event;
     } catch (e) {
+      if (curve) throw e;
       this.dropped.coin += 1;
       console.error(
         `${blockNumber}-${messageId}: error handling coin event`,

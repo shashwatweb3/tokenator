@@ -79,7 +79,7 @@ export const NO_WITHDRAWAL =
  * up across launches (G5-FE-03).
  */
 export const SMALL_AMOUNTS =
-	'A payout smaller than Vara’s existential deposit cannot be sent to an account. A sell that would pay less than the deposit is refused unless it sells the whole balance; such a payout, and any other trade or refund payout below the deposit, is kept for that account, which can claim what is kept for it, across all launches at once, once it adds up to the deposit; a smaller remainder stays in the contract. A creator’s fees and a holder’s share of a returned pool are claimed per launch, and only once they reach the deposit; below it they stay in the contract. Amounts are rounded to the smallest unit (planck), and what rounding leaves after every holder has exited stays in the contract.'
+	'A payout smaller than Vara’s existential deposit cannot be sent to an account. A sell that would pay less than the deposit is refused unless it sells the whole balance; such a payout, and any other trade or refund payout below the deposit, is kept for that account. With up to 1,023 pending entries, you can claim all together if their sum reaches the deposit. Larger books require batches of up to 64 entries. Each batch must reach the deposit. If even the largest 64 fall short, credits remain recorded but cannot be paid until a qualifying batch exists. A creator’s fees and a holder’s share of a returned pool are claimed per launch, and only once they reach the deposit; below it they stay in the contract. Amounts are rounded to the smallest unit (planck), and what rounding leaves after every holder has exited stays in the contract.'
 
 /**
  * Allowances on a curve token (audit P3-13). The transfer lock makes an approval given before

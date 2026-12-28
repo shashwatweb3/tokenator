@@ -64,7 +64,7 @@ export const CreateForm = () => {
 		}
 		// Re-validate when the values change, not when a field first turns dirty.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [max_supply, initial_supply])
+	}, [max_supply, initial_supply, decimals])
 
 	useEffect(() => {
 		if (dirtyFields.decimals) {
@@ -183,7 +183,7 @@ export const CreateForm = () => {
 											type="number"
 											onChange={(e) => {
 												const value = e.target.value
-												field.onChange(value ? parseInt(value) : null)
+												field.onChange(value ? Number(value) : null)
 											}}
 											error={
 												touchedFields.decimals || errors.decimals
@@ -244,7 +244,7 @@ export const CreateForm = () => {
 											type="number"
 											onChange={(e) => {
 												const value = e.target.value
-												field.onChange(value ? parseInt(value) : null)
+												field.onChange(value ? Number(value) : null)
 											}}
 											error={
 												touchedFields.initial_supply || errors.initial_supply
@@ -273,7 +273,7 @@ export const CreateForm = () => {
 											type="number"
 											onChange={(e) => {
 												const value = e.target.value
-												field.onChange(value ? parseInt(value) : null)
+												field.onChange(value ? Number(value) : null)
 											}}
 											tooltip="The maximum number of tokens"
 										/>

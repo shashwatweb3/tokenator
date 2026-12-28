@@ -264,7 +264,7 @@ const QA = [
 			<>
 				<p>
 					{CURVE_ENABLED
-						? 'Your token contract follows the VFT standard on Vara Network. For Classic tokens the platform holds no admin keys, and you as the creator keep the power to mint up to the max supply, burn any holder’s balance, change the token’s details and shut the token down; tell your holders what you will do with these powers. For curve tokens the launchpad contract holds the roles until graduation and then gives up mint, burn and admin for good (this does not lock the RivrDEX pool; see the curve FAQ).'
+						? 'Your token contract follows the VFT standard on Vara Network. For Classic tokens the platform holds no admin keys, and you as the creator keep the power to mint up to the max supply, burn any holder’s balance, change the token’s details and grant roles. Older versions may also allow shutdown. Verify the code and disclose the actual powers to holders. For curve tokens the launchpad contract holds the roles until graduation and then gives up mint, burn and admin for good (this does not lock the RivrDEX pool; see the curve FAQ).'
 						: 'Your token contract follows the VFT standard on Vara Network, and the platform holds no admin keys.'}{' '}
 					For broader security:
 					communicate transparently with your community, use secure distribution

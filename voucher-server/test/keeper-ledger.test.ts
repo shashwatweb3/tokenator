@@ -474,3 +474,48 @@ test('4.4D readiness distinguishes suspended reconciliation from insufficient fu
 		}
 	}
 })
+
+test('recovery evidence pins every known identity while a submission is uncertain', () => {
+	for (const patch of [{ blockHash: tok(999) }, { msgId: tok(999) }, { blockHash: undefined }, { msgId: undefined }]) {
+		const { ledger, path, store } = open()
+		const p = { ...intent(), status: 'unknown' as const }
+		ledger.save([p])
+		const before = readFileSync(path)
+		assert.throws(() => ledger.save([{ ...p, ...patch }]))
+		assert.equal(store.ok, false)
+		assert.deepEqual(readFileSync(path), before)
+	}
+})
+
+test('recovery evidence rejects an invalid partial block hash before restart can use it', () => {
+	const { ledger, path } = open()
+	ledger.save([{ ...intent(), status: 'unknown', blockHash: undefined }])
+	const doc = JSON.parse(readFileSync(path, 'utf8'))
+	doc.keeperPending[0].blockHash = ''
+	writeFileSync(path, JSON.stringify(doc))
+	const before = readFileSync(path)
+	assert.throws(() => open(path))
+	assert.deepEqual(readFileSync(path), before)
+})
+
+test('recovery evidence handles delayed enrichment and two-day rollover without duplicate charges', async () => {
+	let now = Date.UTC(2026, 0, 1, 23, 59)
+	const { ledger, path } = open(undefined, () => now)
+	const first = intent(7), second = intent(8)
+	const prior = { hash: tok(49), height: 49, nonce: 7 }
+	ledger.save([{ ...first, status: 'unknown', msgId: undefined }], [], prior)
+	ledger.save([first])
+	ledger.save([], [receipt(first)], { hash: tok(50), height: 50, nonce: 8 })
+	ledger.save([{ ...second, status: 'unknown', blockHash: undefined, msgId: undefined }])
+	now += 2 * 86400000
+	const tip = { hash: tok(53), height: 53, nonce: 9 }
+	const fresh = open(path, () => now)
+	await fresh.ledger.recoverFinalized(async () => tip, async () => ({ ...receipt(second), blockHash: tip.hash }))
+	const again = open(path, () => now)
+	await again.ledger.recoverFinalized(async () => tip, async () => assert.fail('already booked'))
+	assert.equal(again.data.keeperBook!.closedNonce, 7)
+	assert.deepEqual(again.data.keeperBook!.entries.map(r => r.nonce), [8])
+	assert.deepEqual(Object.keys(again.data.keeperLaunchBudgets), [second.token])
+	assert.equal(again.data.keeperBudget.spent, '512')
+	assert.equal(await again.ledger.verifySigning(9, async () => tip), true)
+})

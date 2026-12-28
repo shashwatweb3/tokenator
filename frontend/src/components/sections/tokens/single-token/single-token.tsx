@@ -26,9 +26,8 @@ import { Mint } from '@/components/common/token-mint'
 import { CurveTokenSkeleton, CurveTokenView } from '@/components/sections/tokens/curve/curve-token-view'
 import { useLaunchInfo } from '@/lib/sails/use-launchpad'
 import { CLASSIC, CURVE_ENABLED } from '@/lib/consts'
-import { CLASSIC_POWERS_NOTICE, classicPowers } from '@/lib/classic/powers'
+import { RoleDisclosure as CreatorPowers, TokenIdentity } from '@/components/common/token-identity'
 import { useClassicRoles, useProgramCodeId } from '@/lib/sails/use-classic-roles'
-import { noRoleHolderStatement } from '@/lib/classic/code-ids'
 import { useClassicOrigin } from '@/lib/sails/use-classic-origin'
 import { LEGACY_CLASSIC_NOTICE, UNKNOWN_CLASSIC_ORIGIN_NOTICE, type ClassicOrigin } from '@/lib/classic/legacy'
 import { isVerifiedToken, NAMES_NOT_VERIFIED_NOTICE, VERIFIED_TOKEN_NOTE } from '@/lib/tokens/verified'
@@ -57,48 +56,6 @@ export interface IToken {
 
 type Props = {
 	token: IToken
-}
-
-/** The live powers over this token (audit M-12): read from the token program, or a static notice. */
-function CreatorPowers({
-	roles,
-	failed,
-	codeId,
-	me,
-	creator,
-}: {
-	roles: ReturnType<typeof useClassicRoles>['data']
-	failed: boolean
-	/** The token program's code id from the chain: undefined while loading, null if unreadable. */
-	codeId: string | null | undefined
-	me?: string
-	creator?: string
-}) {
-	const powers = roles ? classicPowers(roles) : []
-	const who = (holders: string[]) =>
-		holders
-			.slice(0, 3)
-			.map((h) => (h === me?.toLowerCase() ? 'you' : h === creator?.toLowerCase() ? `the creator (${prettyWord(h, 4)})` : prettyWord(h, 4)))
-			.join(', ') + (holders.length > 3 ? ` and ${holders.length - 3} more` : '')
-	return (
-		<div className="w-full rounded-xl border border-[#FFB547]/40 bg-[#FFB547]/[6%] p-4 text-[12px] leading-relaxed text-[#FDFDFD]/85">
-			<p className="mb-1 font-semibold text-[#FFB547]">Classic token: its roles are live</p>
-			{!roles ? (
-				<p>{failed ? CLASSIC_POWERS_NOTICE : 'Reading the token’s roles from the chain…'}</p>
-			) : powers.length === 0 ? (
-				// Only for code this site vouches for: other code can report anything (re-check RCF-08).
-				<p>{noRoleHolderStatement(codeId, CLASSIC.TOKEN_CODE_IDS)}</p>
-			) : (
-				<ul className="flex list-disc flex-col gap-1 pl-4">
-					{powers.map((p) => (
-						<li key={p.role}>
-							{p.role}: {who(p.holders)} {p.can}.
-						</li>
-					))}
-				</ul>
-			)}
-		</div>
-	)
 }
 
 /** A token made by an old Classic factory keeps the TransferToUsers bug (audit P3-10, M-12). */
@@ -165,7 +122,13 @@ export function Token({ token: { id, ...rawToken } }: Props) {
 
 	// Curve tokens get the trading terminal; wait for the chain before choosing a layout so it does not flash.
 	if (CURVE_ENABLED && launchLoading) return <CurveTokenSkeleton />
-	if (isCurve) return <CurveTokenView token={id} meta={token} />
+	if (isCurve) return (
+		<>
+			<TokenIdentity id={id} kind="CURVE" detail />
+			<NamesNotVerifiedNotice verified={verified} />
+			<CurveTokenView token={id} meta={token} />
+		</>
+	)
 
 	const tokenBalance = balances?.find(
 		(balance) => balance.coin.id === id
@@ -200,6 +163,7 @@ export function Token({ token: { id, ...rawToken } }: Props) {
 
 	return (
 		<section className="font-poppins my-6 flex flex-col gap-4 max-sm:my-4">
+			<TokenIdentity id={id} kind={origin === 'current' || origin === 'legacy' ? 'CLASSIC' : undefined} detail />
 			<Mint
 				isMintModalOpen={isOpenMintModal}
 				available={availableMint}
@@ -304,9 +268,10 @@ export function Token({ token: { id, ...rawToken } }: Props) {
 						)}
 					</div>
 				</div>
-				<CreatorPowers roles={roles} failed={rolesError} codeId={codeId} me={walletAccount?.decodedAddress} creator={token.createdBy} />
+				<CreatorPowers published={CLASSIC.TOKEN_CODE_IDS} roles={roles} failed={rolesError} codeId={codeId} me={walletAccount?.decodedAddress} creator={token.createdBy} />
 				<LegacyFactoryNotice origin={origin} />
 				<NamesNotVerifiedNotice verified={verified} />
+				<p>The Classic factory administrator can delist a token immediately. Its name and symbol can then be reused. Delisting does not remove the token program. Check its program ID.</p>
 				<dl className="grid w-full max-w-[520px] grid-cols-2 gap-x-6 gap-y-2 rounded-xl border border-[#2E3B55] bg-[#0F1B34]/50 p-4 text-[12px] sm:grid-cols-4 lg:w-auto">
 					{stats.map(([k, v]) => (
 						<div key={k} className="flex min-w-0 flex-col gap-0.5">

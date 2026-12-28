@@ -231,7 +231,7 @@ test('Cloudflare unreachable is 503 and issues nothing (fail closed, M-20)', asy
 	const t = stubTurnstile('unavailable')
 	const route = voucherRoute({ proxyHops: 1, turnstile: t.gate })
 	const issue = route.issue
-	route.issue = (s) => (issued++, issue(s))
+	route.issue = (s, expiry) => (issued++, issue(s, expiry))
 	const app = await serve({ origins: [ALLOWED], health, voucher: route })
 	try {
 		const r = await post(app.url, { ...(await signedRequest()).body, turnstileToken: 'tok' }, '198.51.100.67')

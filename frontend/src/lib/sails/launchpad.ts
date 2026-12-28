@@ -376,9 +376,9 @@ export interface Launch {
    * finish its step (too little gas to send or wait for its calls, a lost lock, a trap) held
    * the lock while another `Graduate` was refused for it, the blocks since the previous
    * contest (or since `Ready`), at most `CONTEST_GAP_CAP_BLOCKS`, and at least the blocks it
-   * held the lock (G3 N-5, G5-A1). Whoever contests every `Graduate` at least that often
-   * keeps the deadline from coming while they pay; one who contests only some of them cannot
-   * run the launch into its deadline, since the others list it.
+   * held the lock (G3 N-5, G5-A1). Capped in total at `listing_deadline_blocks` (BTA-01), so
+   * the worst-case wait before `Unwind` opens is `2 * listing_deadline_blocks` (14 days at
+   * mainnet's 7-day deadline) regardless of repeated contests.
   */
   listing_extension: number;
   /**
@@ -648,6 +648,7 @@ export class LaunchpadService {
   }
 
   /**
+   * Refuses more than 1,023 keys before mutation. Use ClaimPayoutBatch for large books.
    * Pays out everything parked for the caller under every launch, in the reply, once the sum
    * reaches the existential deposit: amounts too small to claim one by one add up here
    * (re-check of 2026-12-04, RCB-02, OD-1). Emits `PayoutClaimed` per launch.
@@ -700,6 +701,25 @@ export class LaunchpadService {
       'ClaimPayout',
       token,
       '[u8;32]',
+      'Result<u128, LaunchpadError>',
+      this._program.programId,
+    );
+  }
+
+  /**
+   * Claim 1 to 64 reviewed (token, amount) pairs in ascending token order.
+   * Stale, missing, duplicate or unsorted entries reject the whole selection.
+  */
+  public claimPayoutBatch(entries: Array<[ActorId, number | string | bigint]>): TransactionBuilder<{ ok: number | string | bigint } | { err: LaunchpadError }> {
+    if (!this._program.programId) throw new Error('Program ID is not set');
+    return new TransactionBuilder<{ ok: number | string | bigint } | { err: LaunchpadError }>(
+      this._program.api,
+      this._program.registry,
+      'send_message',
+      'Launchpad',
+      'ClaimPayoutBatch',
+      entries,
+      'Vec<([u8;32], u128)>',
       'Result<u128, LaunchpadError>',
       this._program.programId,
     );
@@ -1089,6 +1109,24 @@ export class LaunchpadService {
   }
 
   /**
+   * Inclusive start (zero initially). Consume 64 rows and use row 65 as the next start.
+   * A zero amount marks an in-flight-only entry. A short page ends the scan.
+  */
+  public payoutPage(who: ActorId, start: ActorId): QueryBuilder<Array<[ActorId, number | string | bigint]>> {
+    return new QueryBuilder<Array<[ActorId, number | string | bigint]>>(
+      this._program.api,
+      this._program.registry,
+      this._program.programId,
+      'Launchpad',
+      'PayoutPage',
+      [who, start],
+      '([u8;32], [u8;32])',
+      'Vec<([u8;32], u128)>',
+    );
+  }
+
+  /**
+   * Refuses more than 1,023 keys including pending sends. Use PayoutPage for large books.
    * Every launch under which something is parked for `who`, with the amount (zero is the
    * launch of refunds for launches that failed to spawn). `ClaimAllPayouts` pays the sum.
   */

@@ -6,7 +6,8 @@
 # inputs can confirm that an uploaded code id comes from this source. CI runs `--check` on every
 # change under contracts/ and on each release tag (.github/workflows/contracts-wasm.yml).
 # The built files and their hashes are copied to target/deploy/; deploy those (or a release's
-# assets).
+# assets). Only these release artifacts include the final launchpad size pass.
+# A plain cargo build still emits the Gear builder output.
 #
 # What the bytes depend on, and how each input is fixed (audit 2026-12-03, M-13):
 # - rustc: the channel in rust-toolchain.toml. Any other rustc is an error here.
@@ -96,6 +97,13 @@ for i in "${!packages[@]}"; do
     [[ -z "$extra" ]] || die "$pkg was built with crates that are not in Cargo.lock:"$'\n'"$extra"
     [[ -f "$wasm_dir/${programs[$i]}.opt.wasm" ]] || die "$wasm_dir/${programs[$i]}.opt.wasm was not built"
 done
+
+# Gear's builder optimizes for speed (-O4). Run the pinned size pass once on
+# the clean launchpad output before computing either identity. Do not change
+# the Gear feature set or enable transformations that assume traps cannot occur.
+wasm-opt "$wasm_dir/launchpad.opt.wasm" -Oz --converge -mvp --enable-sign-ext --enable-mutable-globals \
+    -o "$tmp/launchpad.opt.wasm"
+mv "$tmp/launchpad.opt.wasm" "$wasm_dir/launchpad.opt.wasm"
 
 {
     echo "# sha256 of the deployable wasm and of Cargo.lock; rustc $rustc_version, binaryen $BINARYEN_VERSION, cargo build --release --locked in $BUILD_DIR; regenerate with scripts/wasm-hashes.sh"

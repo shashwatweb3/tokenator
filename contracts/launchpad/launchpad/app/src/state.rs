@@ -870,13 +870,56 @@ impl State {
         amount
     }
 
-    /// Every launch under which something is parked for `to`, with the amount.
+    /// Check the entire reviewed selection before releasing any liability. Strict token order
+    /// prevents a duplicate from contributing twice. Ignore unrelated launches and other payees.
+    pub fn take_payout_batch(
+        &mut self,
+        to: ActorId,
+        entries: &[(ActorId, u128)],
+        deposit: u128,
+        limit: usize,
+    ) -> Result<u128, LaunchpadError> {
+        if entries.is_empty() || entries.len() > limit {
+            return Err(LaunchpadError::NothingToClaim);
+        }
+        let mut total = 0u128;
+        let mut previous = None;
+        for &(token, amount) in entries {
+            if previous.is_some_and(|prev| prev >= token) || amount == 0 || self.parked(token, to) != amount {
+                return Err(LaunchpadError::NothingToClaim);
+            }
+            previous = Some(token);
+            total = total.checked_add(amount).unwrap_or_else(|| panic!("LiabilityOverflow"));
+        }
+        if total < deposit {
+            return Err(LaunchpadError::BelowExistentialDeposit);
+        }
+        for &(token, _) in entries {
+            self.take_parked(token, to);
+        }
+        Ok(total)
+    }
+
+    /// Scan at most limit keys, including in-flight-only rows so they cannot bypass the bound.
+    pub fn payout_window(&self, to: ActorId, start: ActorId, limit: usize, legacy: bool) -> Vec<(ActorId, u128)> {
+        let mut rows = Vec::new();
+        for (i, ((_, token), payout)) in self.payouts.range((to, start)..=(to, ActorId::from([u8::MAX; 32]))).enumerate() {
+            if i == limit {
+                if legacy {
+                    panic!("UsePayoutPage")
+                }
+                break;
+            }
+            if !legacy || payout.parked > 0 {
+                rows.push((*token, payout.parked));
+            }
+        }
+        rows
+    }
+
+    /// Legacy all-or-nothing API. Reserve one of the 1,024 messages for the reply.
     pub fn payouts_of(&self, to: ActorId) -> Vec<(ActorId, u128)> {
-        self.payouts
-            .range((to, ActorId::zero())..=(to, ActorId::from([u8::MAX; 32])))
-            .filter(|(_, p)| p.parked > 0)
-            .map(|((_, token), p)| (*token, p.parked))
-            .collect()
+        self.payout_window(to, ActorId::zero(), 1023, true)
     }
 
     /// Called from `handle_reply`: settles a tracked value send or wVARA operation. An error
@@ -1193,6 +1236,81 @@ mod tests {
         assert_eq!(st.total_liabilities, 0, "the liabilities lose what the escrow lost");
         assert!(st.launch(&token).wrapped);
         assert_eq!(st.wvara_expected, 10);
+    }
+
+    #[test]
+    fn legacy_dust_can_reach_the_deposit_only_with_all_1023_keys() {
+        let mut st = State::new(zeroed(), ActorId::zero());
+        let to = ActorId::from(1u64);
+        for n in 0..1023u64 {
+            st.credit_payout(ActorId::from(n), to, 1);
+        }
+        let rows = st.payouts_of(to);
+        assert!(matches!(st.take_payout_batch(to, &rows[..64], 1023, 64), Err(LaunchpadError::BelowExistentialDeposit)));
+        assert_eq!(st.total_liabilities, 1023);
+        assert_eq!(st.take_payout_batch(to, &rows, 1023, 1023).unwrap(), 1023);
+        assert_eq!(st.total_liabilities, 0);
+        assert!(st.take_payout_batch(to, &rows, 1023, 1023).is_err());
+        assert!(st.payouts_of(to).is_empty());
+    }
+
+    #[test]
+    fn payout_window_counts_inflight_and_includes_both_endpoints() {
+        let mut st = State::new(zeroed(), ActorId::zero());
+        let to = ActorId::from(1u64);
+        let last = ActorId::from([255; 32]);
+        for n in 0..1023u64 {
+            st.credit_payout(ActorId::from(n), to, 1);
+        }
+        assert_eq!(st.payouts_of(to).len(), 1023);
+        st.track_payout_sent(MessageId::from(8u64), last, to, 99);
+        let initial = st.total_liabilities;
+        extern crate std;
+        assert!(std::panic::catch_unwind(|| st.payouts_of(to)).is_err());
+        assert_eq!(st.payout_window(to, last, 65, false), vec![(last, 0)]);
+        let page = st.payout_window(to, ActorId::zero(), 65, false);
+        assert_eq!(page.len(), 65);
+        assert_eq!(page[0], (ActorId::zero(), 1));
+        assert_eq!(st.payout_window(to, page[64].0, 65, false)[0], page[64]);
+        assert_eq!(st.total_liabilities, initial);
+    }
+
+    #[test]
+    fn bounded_payout_batch_preserves_dust_and_bounces_above_message_limit() {
+        let mut st = State::new(zeroed(), ActorId::zero());
+        let to = ActorId::from(90u64);
+        let other = ActorId::from(91u64);
+        let token = |n: u64| ActorId::from(n);
+        let deposit = 100u128;
+        // More entries for one account than the 1,024 outgoing messages in gtest.
+        for n in 0..10_001u64 {
+            st.credit_payout(token(n), to, 2);
+        }
+        st.credit_payout(token(1u64), other, 400);
+        st.credit_payout(token(10_000u64), to, 100);
+        let id = MessageId::from(3u64);
+        st.track_payout_sent(id, token(1u64), to, 300);
+        let initial = st.total_liabilities;
+        let all = st.payout_window(to, ActorId::zero(), 10_001, false);
+        let first = &all[..64];
+        let mut changed = first.to_vec();
+        changed[63].1 += 1;
+        for invalid in [&all[..0], &all[..65], &[(token(1u64), 2); 60], &changed[..], &first[..49]] {
+            assert!(st.take_payout_batch(to, invalid, deposit, 64).is_err());
+            assert_eq!(st.total_liabilities, initial);
+            assert_eq!(st.payout_window(to, ActorId::zero(), 10_001, false), all);
+        }
+        let paid = st.take_payout_batch(to, first, deposit, 64).unwrap();
+        assert_eq!(paid, first.iter().map(|p| p.1).sum::<u128>());
+        assert!(st.take_payout_batch(to, first, deposit, 64).is_err());
+        assert_eq!(st.total_liabilities, initial - paid);
+        assert_eq!(st.parked(token(1u64), other), 400);
+        st.on_reply(id, true, 0);
+        st.on_reply(id, true, 0);
+        assert_eq!(st.total_liabilities, initial - paid + 300);
+        assert_eq!(st.take_parked(token(1u64), to), 300);
+        assert_eq!(st.total_liabilities, initial - paid);
+        assert_eq!(st.payout_window(to, ActorId::zero(), 10_001, false), all[64..]);
     }
 
     /// M-04: a bounce re-credited in `handle_reply` only updates the entry its send created, and

@@ -100,6 +100,7 @@ export class KeeperLedger {
 			check(id(p.token) && method(p.method) && index(p.nonce) && p.nonce > b.closedNonce)
 			unique('nonce/' + p.nonce)
 			if (p.txHash !== undefined) { check(id(p.txHash)); unique('tx/' + p.txHash) }
+			if (p.blockHash !== undefined) check(id(p.blockHash))
 			if (p.msgId !== undefined) { check(id(p.msgId)); unique('msg/' + p.msgId) }
 		}
 		for (const p of pending) {
@@ -139,7 +140,10 @@ export class KeeperLedger {
 				}
 				if (old.status === 'unknown') {
 					check(remaining.status !== 'signing')
-					if (old.txHash) check(remaining.txHash === old.txHash)
+					// A late callback can fill a gap, never rewrite or erase evidence.
+					if (old.txHash !== undefined) check(remaining.txHash === old.txHash)
+					if (old.blockHash !== undefined) check(remaining.blockHash === old.blockHash)
+					if (old.msgId !== undefined) check(remaining.msgId === old.msgId)
 				}
 			}
 			for (const r of receipts) {

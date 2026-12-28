@@ -3,7 +3,7 @@ import type { HexString } from '@gear-js/api'
 
 import { CURVE } from '@/lib/consts'
 import { board, tokenMarket, type BoardRow, type BoardTrade, type HolderRow, type TokenTrade } from '@/lib/indexer/schemas'
-import { gql } from '@/components/sections/tokens/curve/curve-tables'
+import { gql, marketReadPolicy } from '@/components/sections/tokens/curve/curve-tables'
 
 /**
  * Market data for the curve board and token page, derived client-side from the indexer
@@ -142,10 +142,11 @@ export function useBoard() {
 		queryKey: ['curve-board-v2'],
 		refetchInterval: BOARD_POLL_MS,
 		refetchIntervalInBackground: false,
-		queryFn: async () => {
+		...marketReadPolicy,
+		queryFn: async ({ signal }) => {
 			const now = Date.now()
 			const t24 = new Date(now - DAY_MS).toISOString()
-			const data = await gql(BOARD_QUERY, { t24, h24: dayBucketsFrom(now) }, board)
+			const data = await gql(BOARD_QUERY, { t24, h24: dayBucketsFrom(now) }, board, signal)
 			return { tokens: deriveBoard(data.curveLaunches, now), recent: data.recent }
 		},
 	})
@@ -226,9 +227,10 @@ export function useTokenMarket(token: HexString) {
 		queryKey: ['curve-token-market', token],
 		refetchInterval: CURVE.QUOTE_POLL_MS * 2,
 		refetchIntervalInBackground: false,
-		queryFn: async () => {
+		...marketReadPolicy,
+		queryFn: async ({ signal }) => {
 			const t24 = new Date(Date.now() - DAY_MS).toISOString()
-			const d = await gql(TOKEN_QUERY, { token, t24 }, tokenMarket)
+			const d = await gql(TOKEN_QUERY, { token, t24 }, tokenMarket, signal)
 			const l = d.curveLaunchById
 			const launchPriceE18 = l ? initialPriceE18(l.v0, l.t0) : BigInt(0)
 			const athE18 = l?.ath[0] && BigInt(l.ath[0].high) > BigInt(l.priceE18) ? l.ath[0].high : l?.priceE18

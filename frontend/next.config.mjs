@@ -42,6 +42,13 @@ const nextConfig = {
 	// No `X-Powered-By: Next.js` (P4C-16).
 	poweredByHeader: false,
 	env: {
+		// Pin absent values too. Next otherwise resolves absent public variables
+		// in the server proxy at startup, widening CSP beyond the browser build.
+		NEXT_PUBLIC_NODE_ADDRESS: env('NEXT_PUBLIC_NODE_ADDRESS', ''),
+		NEXT_PUBLIC_EXPLORER: env('NEXT_PUBLIC_EXPLORER', ''),
+		NEXT_PUBLIC_IPFS_UPLOAD_ADDRESS: env('NEXT_PUBLIC_IPFS_UPLOAD_ADDRESS', ''),
+		NEXT_PUBLIC_IPFS_GETAWAY: env('NEXT_PUBLIC_IPFS_GETAWAY', ''),
+		NEXT_PUBLIC_VOUCHER_API: env('NEXT_PUBLIC_VOUCHER_API', ''),
 		// Always inlined (as '' when unset) so the bundler can drop the Turnstile widget entirely.
 		NEXT_PUBLIC_TURNSTILE_SITE_KEY: env('NEXT_PUBLIC_TURNSTILE_SITE_KEY', ''),
 	},

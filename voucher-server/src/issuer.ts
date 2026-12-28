@@ -100,7 +100,7 @@ export class Issuer<Tx = unknown> {
 	}
 
 	/** Issues one voucher to `spender`; resolves with its id as the chain reported it. */
-	async issue(spender: Hex): Promise<Hex> {
+	async issue(spender: Hex, expiresAt?: number): Promise<Hex> {
 		const { record, submitted } = await this.serial(async () => {
 			// Re-checked inside the queue: two requests for one wallet cannot both pass.
 			if (this.limiter.retryAfterMs(spender) > 0) throw new HttpError(429, 'one gas-sponsored launch per wallet per day')
@@ -109,6 +109,8 @@ export class Issuer<Tx = unknown> {
 			const { tx, predictedId } = await this.chain.issueTx(spender, this.opts.voucherPlanck, this.opts.durationBlocks, [
 				this.opts.launchpad,
 			])
+			// Queueing, funding and preparation can outlive the signed request.
+			if (expiresAt !== undefined && Date.now() > expiresAt) throw new HttpError(400, 'sponsorship signature expired')
 			// Record first: a crash or a timeout after sending must not allow a second voucher, and
 			// the sweeper must know about a voucher that may exist. The predicted id is a guess
 			// until the event (or a lookup on chain) confirms it.

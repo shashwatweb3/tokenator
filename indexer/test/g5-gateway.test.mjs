@@ -3,7 +3,7 @@
 // squid-graphql-server per lane + check.ts), production mode, GQL_TRUST_PROXY_HOPS=1 (the
 // X-Forwarded-For entry stands for the client's address).
 // - Tests marked [pg] need a REAL throwaway Postgres with the indexer's tables and the G5 seed
-//   (.g5lab/sub-indexer/seed-balances.sql, seed-balances-150k.sql, seed-transfers.sql):
+//   (CI uses the synthetic test/seed-gateway.sql):
 //   G5_PG_PORT=55432. Skipped otherwise.
 // - The others use test/recheck/fake-pg.cjs.
 // Ports 5690-5699.
@@ -141,6 +141,12 @@ test('[pg] G5-E-02 inverted (RCE-02): a few addresses no longer hold the public 
     const T = 45_000
     const { one, attack, honest, trusted } = await holdThePublicLane(stack, slow, T)
     const late = honest.filter((r) => r.at > 15_000)
+    for (const response of [one, ...attack]) {
+      if (response.status === 500 || (response.status === 200 && codeOf(response))) {
+        assert.equal(codeOf(response), 'QUERY_TIMEOUT')
+        assert.doesNotMatch(response.head, /parameters|SELECT |stacktrace|serialize a BigInt/i)
+      }
+    }
     console.log(`G6 G5-E-02 [slow SQL, cut at 1 s] one alone: ${one.status} ${codeOf(one) ?? ''} in ${one.ms} ms. 4 addresses x 4 in flight for ${T / 1000} s: ${JSON.stringify(tally(attack))}. Honest browser clients (a new address each), whole run: ${JSON.stringify(tally(honest))}, ${ms(honest)}; after the first 15 s: ${JSON.stringify(tally(late))}. Trusted lane: ${JSON.stringify(tally(trusted))}, ${ms(trusted)}`)
     assert.ok((tally(attack)['429 SERVER_TIME_BUDGET'] ?? 0) > 0)
     assert.ok(late.filter((r) => r.status === 200).length >= 0.9 * late.length, JSON.stringify(tally(late)))
@@ -218,13 +224,24 @@ test('[pg] G5-E pricing sweep (held except G5-E-01): real answers vs the check.t
       'transfers x1000, every scalar': '{transfers(limit:1000){id blockNumber timestamp extrinsicHash from to amount}}',
       'transfers x200 with coin{} nested': `{transfers(limit:200){id amount coin{name symbol description website}}}`,
       'accountBalances x1000': '{accountBalances(limit:1000){id address balance}}',
-      'coins x1 balances(limit:1000)': '{coins(limit:1){balances(limit:1000){id address balance}}}',
+      'coins x1 balances(limit:1000)': `{coins(where:{id_eq:"${C150}"},limit:1){balances(limit:1000){id address balance}}}`,
     }
     const rows = []
     for (const [what, query] of Object.entries(queries)) {
       const variables = /\$t/.test(query) ? { t: true } : /\$n/.test(query) ? { n: 20 } : undefined
       const p = price(query, variables)
-      const r = await postCount(stack.upstreamUrl, { query, variables })
+      const response = await fetch(stack.upstreamUrl, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(120000),
+      })
+      const body = await response.text()
+      const r = { status: response.status, bytes: Buffer.byteLength(body) }
+      assert.equal(r.status, 200, what)
+      const result = JSON.parse(body)
+      assert.equal(result.errors, undefined, what)
+      assert.ok(result.data, what)
+      if (what === 'coins x1 balances(limit:1000)') assert.equal(result.data.coins[0].balances.length, 1000)
+      assert.ok(r.bytes <= p, what)
       rows.push(`| ${what} | ${p} | ${r.status} ${r.bytes} | ${(r.bytes / p).toFixed(2)} |`)
       await sleep(1100) // past the 1 s dumb cache
     }

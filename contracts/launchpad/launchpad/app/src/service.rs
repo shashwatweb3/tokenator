@@ -1962,26 +1962,37 @@ impl<'a> LaunchpadService<'a> {
     pub fn claim_payout(&mut self, token: ActorId) -> CommandReply<Result<u128, LaunchpadError>> {
         ensure_no_value();
         let caller = msg::source();
-        let amount = self.with_state_mut(|st| {
-            let amount = st.parked(token, caller);
-            if amount == 0 {
-                return Err(LaunchpadError::NothingToClaim);
-            }
-            if amount < wire::existential_deposit() {
-                return Err(LaunchpadError::BelowExistentialDeposit);
-            }
-            // A send to the caller still awaiting its reply keeps the entry, so its bounce is
-            // credited to it in `handle_reply` (M-04).
-            Ok(st.take_parked(token, caller))
-        });
-        let amount = match amount {
-            Ok(amount) => amount,
-            Err(err) => return Err(err).into(),
-        };
-        self.emit_or_trap(Event::PayoutClaimed { token, to: caller, amount });
-        CommandReply::new(Ok(amount)).with_value(amount)
+        let amount = self.with_state(|st| st.parked(token, caller));
+        self.pay_selection(caller, &[(token, amount)], 1)
     }
 
+    /// Claim 1 to 64 reviewed (token, amount) pairs in ascending token order.
+    /// Stale, missing, duplicate or unsorted entries reject the whole selection.
+    #[export]
+    pub fn claim_payout_batch(&mut self, entries: Vec<(ActorId, u128)>) -> CommandReply<Result<u128, LaunchpadError>> {
+        ensure_no_value();
+        let caller = msg::source();
+        self.pay_selection(caller, &entries, 64)
+    }
+
+    fn pay_selection(
+        &mut self,
+        caller: ActorId,
+        entries: &[(ActorId, u128)],
+        limit: usize,
+    ) -> CommandReply<Result<u128, LaunchpadError>> {
+        let deposit = wire::existential_deposit();
+        let total = match self.with_state_mut(|st| st.take_payout_batch(caller, entries, deposit, limit)) {
+            Ok(total) => total,
+            Err(err) => return Err(err).into(),
+        };
+        for &(token, amount) in entries {
+            self.emit_or_trap(Event::PayoutClaimed { token, to: caller, amount });
+        }
+        CommandReply::new(Ok(total)).with_value(total)
+    }
+
+    /// Refuses more than 1,023 keys before mutation. Use ClaimPayoutBatch for large books.
     /// Pays out everything parked for the caller under every launch, in the reply, once the sum
     /// reaches the existential deposit: amounts too small to claim one by one add up here
     /// (re-check of 2026-12-04, RCB-02, OD-1). Emits `PayoutClaimed` per launch.
@@ -1989,29 +2000,8 @@ impl<'a> LaunchpadService<'a> {
     pub fn claim_all_payouts(&mut self) -> CommandReply<Result<u128, LaunchpadError>> {
         ensure_no_value();
         let caller = msg::source();
-        let claimed = self.with_state_mut(|st| {
-            let parked = st.payouts_of(caller);
-            let total = parked.iter().try_fold(0u128, |acc, (_, a)| acc.checked_add(*a));
-            let total = total.unwrap_or_else(|| panic!("LiabilityOverflow"));
-            if total == 0 {
-                return Err(LaunchpadError::NothingToClaim);
-            }
-            if total < wire::existential_deposit() {
-                return Err(LaunchpadError::BelowExistentialDeposit);
-            }
-            for (token, _) in &parked {
-                st.take_parked(*token, caller);
-            }
-            Ok((total, parked))
-        });
-        let (total, parked) = match claimed {
-            Ok(claimed) => claimed,
-            Err(err) => return Err(err).into(),
-        };
-        for (token, amount) in parked {
-            self.emit_or_trap(Event::PayoutClaimed { token, to: caller, amount });
-        }
-        CommandReply::new(Ok(total)).with_value(total)
+        let entries = self.with_state(|st| st.payouts_of(caller));
+        self.pay_selection(caller, &entries, 1023)
     }
 
     // ------------------------------------------------------------------ queries
@@ -2120,6 +2110,14 @@ impl<'a> LaunchpadService<'a> {
         self.with_state(|st| st.parked(token, who))
     }
 
+    /// Inclusive start (zero initially). Consume 64 rows and use row 65 as the next start.
+    /// A zero amount marks an in-flight-only entry. A short page ends the scan.
+    #[export]
+    pub fn payout_page(&self, who: ActorId, start: ActorId) -> Vec<(ActorId, u128)> {
+        self.with_state(|st| st.payout_window(who, start, 65, false))
+    }
+
+    /// Refuses more than 1,023 keys including pending sends. Use PayoutPage for large books.
     /// Every launch under which something is parked for `who`, with the amount (zero is the
     /// launch of refunds for launches that failed to spawn). `ClaimAllPayouts` pays the sum.
     #[export]

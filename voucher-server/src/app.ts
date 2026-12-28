@@ -139,7 +139,7 @@ export type VoucherRoute = {
 	/** Requests waiting for the issuer right now. */
 	queued: () => number
 	/** Issues one voucher to `spender` (re-checks the wallet limit inside the issuer's queue). */
-	issue: (spender: `0x${string}`) => Promise<string>
+	issue: (spender: `0x${string}`, expiresAt: number) => Promise<string>
 	/** Short, unreversible tag of a client network for the logs. */
 	ipTag: (bucket: string) => string
 	log: (msg: string) => void
@@ -305,13 +305,16 @@ export function createHandler(deps: AppDeps) {
 
 			// Only a request that passed everything is counted and remembered (the peeks above were
 			// before an await, so the caps are checked again as they are taken).
+			const expiresAt = (timestamp as number) + SIGNATURE_WINDOW_MS
+			if (Date.now() > expiresAt) throw new HttpError(400, 'sponsorship signature expired')
+			if (v.replays.seen(spender, timestamp as number)) throw new HttpError(409, 'this signature was already used')
 			if (!v.perIp.allow(bucket)) throw new HttpError(429, 'too many sponsored launches from this network')
 			if (!v.global.allow('all')) throw new HttpError(503, 'sponsorship is busy, try again later')
 			if (!v.replays.claim(spender, timestamp as number)) throw new HttpError(409, 'this signature was already used')
 
 			let voucherId: string
 			try {
-				voucherId = await v.issue(spender)
+				voucherId = await v.issue(spender, expiresAt)
 			} catch (e) {
 				// The issuer leaves the wallet free only when no voucher can exist: it failed before
 				// sending, or the chain refused. Then the network's and the hour's slots go back, so

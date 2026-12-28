@@ -14,6 +14,9 @@ on:
     branches: [main, staging]
     paths:
       - "contracts/**"
+      - "scripts/verify-release.py"
+      - "scripts/test-release.py"
+      - "scripts/check-candidate.sh"
       - ".github/workflows/contracts-wasm.yml"
       - ".github/workflows/release.yml"
   workflow_dispatch:
@@ -44,7 +47,7 @@ jobs:
           build=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && files=$(git diff --name-only HEAD^1 HEAD); then
             printf '%s\n' "$files"
-            grep -qE '^(contracts/|\.github/workflows/(contracts-wasm|release)\.yml$)' <<<"$files" || build=false
+            grep -qE '^(contracts/|scripts/((verify|test)-release[.]py|check-candidate[.]sh)$|\.github/workflows/(contracts-wasm|release)\.yml$)' <<<"$files" || build=false
           fi
           echo "build=$build" | tee -a "$GITHUB_OUTPUT"
 
@@ -54,7 +57,7 @@ jobs:
     if: needs.changes.outputs.build == 'true'
     # A fixed image, not ubuntu-latest: the runner is part of the build environment.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     concurrency:
@@ -70,6 +73,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0  # Historical indexer replay fixtures
 
       - name: Install the Rust toolchain of rust-toolchain.toml and the wasm32v1-none target
         working-directory: contracts/launchpad
@@ -101,9 +105,34 @@ jobs:
           mkdir -p target/deploy
           sha256sum Cargo.lock > target/deploy/Cargo.lock.sha256
 
-      # Kept on a mismatch too, to compare the CI bytes with a local build.
+      - name: Verify all artifacts and Gear code IDs
+        run: |
+          python3 -I scripts/verify-release.py contracts/launchpad/target/deploy
+          python3 -I scripts/test-release.py contracts/launchpad/target/deploy
+
+      - name: Check instrumented sizes using the release launchpad
+        working-directory: contracts/launchpad
+        run: TOKENATOR_RELEASE_WASM=1 cargo test --locked --release -p launchpad --test code_size
+
+      # Tags and manual rehearsals require all local suites. Live wallet, mainnet
+      # parity, ignored stress tests and independent reproduction remain separate gates.
+      - name: Install the CI Node runtime
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.20.0"
+
+      - name: Require locked candidate suites
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        env:
+          CANDIDATE_RUNNER: ${{ runner.environment }}
+        run: |
+          bash scripts/check-candidate.sh
+          git diff --exit-code HEAD -- contracts/launchpad/{Cargo.lock,wasm-hashes.txt} '*/pnpm-lock.yaml' '*/package-lock.json'
+          python3 -I scripts/verify-release.py contracts/launchpad/target/deploy
+
+      # Only upload verified artifacts.
       - name: Upload the wasm and its hashes
-        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: contracts-wasm

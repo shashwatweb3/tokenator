@@ -121,3 +121,36 @@ test('a failed pre-sign accounting write cannot submit a transaction', async () 
 	assert.equal(lp.calls.length, 1)
 	assert.equal(lp.calls[0].sent, false)
 })
+
+test('renewed obstruction across restarts stays visible and releases only after the last hold', async () => {
+	let now = 1_000_000
+	const lp = new MockLaunchpad()
+	const token = lp.add(1, {
+		state: 'Failed', step: 'AddLiquidity', failed_since: 100, graduation_timeout_blocks: 50,
+		ready_at: 90, listing_deadline_blocks: 1000,
+	})
+	const day = 86_400_000
+	for (let i = 0; i < 3; i++) {
+		const { keeper, alerts } = keeperFor(lp, {
+			now: () => now,
+			obstructions: { [token]: { at: now, head: 149 + i, step: 'AddLiquidity', pair: i + 1, contended: 0 } },
+		})
+		assert.deepEqual(await keeper.tick(151 + i), [])
+		await keeper.idle()
+		assert.ok(alerts().some(m => m.includes('failure timeout')))
+		const reason = keeper.problems().find(m => m.includes('unwind withheld for an operator'))
+		assert.ok(reason && reason.includes(token))
+		assert.doesNotMatch(reason, /at their listing deadline/)
+		now += day - 1
+		keeper.wake(token)
+		assert.deepEqual(await keeper.tick(152 + i), [])
+		assert.equal(lp.calls.filter(c => c.sent).length, 0)
+		if (i === 2) {
+			now++
+			assert.deepEqual(await keeper.tick(153 + i), [{ token, action: 'unwind' }])
+			await keeper.idle()
+			assert.equal(lp.calls.filter(c => c.sent).length, 1)
+			assert.ok(!keeper.problems().some(m => m.includes('unwind withheld')))
+		}
+	}
+})

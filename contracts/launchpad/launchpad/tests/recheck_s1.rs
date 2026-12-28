@@ -1796,3 +1796,73 @@ async fn recovery_late_buy_once() {
 async fn recovery_late_sell_once() {
     late_trade_once(true).await;
 }
+
+/// More live entries for one claimant than gtest can emit messages in one execution.
+#[tokio::test]
+#[ignore = "creates 1025 launch programs"]
+async fn payout_pages_above_outgoing_limit() {
+    let h = setup_with(|c| c.max_launches_per_day = 2_000).await;
+    h.svc().top_up_reserve().with_params(|p| admin(p).with_value(vara(2_000))).await.unwrap();
+    let mut entries = Vec::new();
+    for i in 0..1025 {
+        let (name, symbol) = label("Park", i);
+        let t = h.launch(&name, &symbol).await;
+        let bought = h.buy(t, BUYER, vara(1)).await;
+        let sold = h.sell(t, BUYER, bought.tokens).await;
+        assert!(sold.vara > 0 && sold.vara < ED);
+        entries.push((t, sold.vara));
+    }
+    entries.sort();
+    let initial = (h.program_balance(), h.liabilities().await);
+    assert!(h.svc().payouts_of(actor(BUYER)).await.is_err());
+    assert!(h.svc().claim_all_payouts().with_params(|p| p.with_actor_id(actor(BUYER))).await.is_err());
+    assert_eq!((h.program_balance(), h.liabilities().await), initial);
+    let mut listed = Vec::new();
+    let mut start = actor(0);
+    loop {
+        let page = h.svc().payout_page(actor(BUYER), start).await.unwrap();
+        assert!(page.len() <= 65);
+        listed.extend(page.iter().take(64).copied());
+        if page.len() < 65 { break; }
+        start = page[64].0;
+    }
+    assert_eq!(listed, entries);
+    let before = (h.program_balance(), h.liabilities().await);
+    let mut paid = 0u128;
+    // Leave two entries for the last call, so the tail also clears the deposit.
+    let mut pages = 0;
+    while !entries.is_empty() {
+        let count = if entries.len() == 65 { 63 } else { entries.len().min(64) };
+        let batch: Vec<_> = entries.drain(..count).collect();
+        let sum = batch.iter().map(|e| e.1).sum::<u128>();
+        let got = h.svc().claim_payout_batch(batch).with_params(|p| p.with_actor_id(actor(BUYER))).await.unwrap().unwrap();
+        assert_eq!(got, sum);
+        paid += got;
+        pages += 1;
+        assert_eq!((h.program_balance(), h.liabilities().await), (before.0 - paid, before.1 - paid));
+    }
+    assert_eq!(pages, 17);
+    assert!(h.svc().payouts_of(actor(BUYER)).await.unwrap().is_empty());
+    println!("1025 entries, {pages} pages, paid {paid}");
+}
+
+/// Exercise the last eligible all-or-nothing claim against the simulator's message budget.
+#[tokio::test]
+#[ignore = "creates 1023 launch programs"]
+async fn legacy_payout_at_message_boundary() {
+    let h = setup_with(|c| c.max_launches_per_day = 2_000).await;
+    h.svc().top_up_reserve().with_params(|p| admin(p).with_value(vara(2_000))).await.unwrap();
+    let mut expected = 0;
+    for i in 0..1023 {
+        let (name, symbol) = label("Edge", i);
+        let t = h.launch(&name, &symbol).await;
+        let bought = h.buy(t, BUYER, vara(1)).await;
+        expected += h.sell(t, BUYER, bought.tokens).await.vara;
+    }
+    let before = (h.program_balance(), h.liabilities().await);
+    assert_eq!(h.svc().payouts_of(actor(BUYER)).await.unwrap().len(), 1023);
+    let paid = h.svc().claim_all_payouts().with_params(|p| p.with_actor_id(actor(BUYER))).await.unwrap().unwrap();
+    assert_eq!(paid, expected);
+    assert_eq!((h.program_balance(), h.liabilities().await), (before.0 - expected, before.1 - expected));
+    assert!(h.svc().payouts_of(actor(BUYER)).await.unwrap().is_empty());
+}

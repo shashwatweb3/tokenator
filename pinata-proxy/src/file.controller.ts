@@ -24,7 +24,7 @@ import { Observable, throwError } from 'rxjs';
 import { catchError, finalize } from 'rxjs/operators';
 import { clientKey, readingNetworkKey } from './client-key';
 import { inspectImage } from './image-check';
-import { reencodeImage, ReencodeError } from './image-reencode';
+import { MAX_REENCODED_BYTES, reencodeImage, ReencodeError } from './image-reencode';
 import { OriginPolicy } from './origin';
 import { contentName, PinataService } from './pinata.service';
 import { TurnstileService, TURNSTILE_TOKEN_MAX } from './turnstile';
@@ -375,6 +375,14 @@ export type Result = {
   error?: string;
 };
 
+type UploadRequest = { ip?: string; headers?: Record<string, any>; aborted?: boolean };
+type UploadResponse = {
+  setHeader?: (name: string, value: string) => unknown;
+  destroyed?: boolean;
+  once?: (event: 'close', listener: () => void) => unknown;
+  off?: (event: 'close', listener: () => void) => unknown;
+};
+
 @Controller('files')
 export class FileController {
   private logger = new Logger(FileController.name);
@@ -412,9 +420,28 @@ export class FileController {
   async upload(
     @UploadedFiles() files: Express.Multer.File[],
     @Body() body: { turnstileToken?: unknown },
-    @Req() req: { ip?: string; headers?: Record<string, any> },
+    @Req() req: UploadRequest,
     @Res({ passthrough: true })
-    res?: { setHeader?: (name: string, value: string) => unknown },
+    res?: UploadResponse,
+  ): Promise<Result[]> {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res?.once?.('close', cancel);
+    try {
+      if (req.aborted || res?.destroyed) cancel();
+      controller.signal.throwIfAborted();
+      return await this.processUpload(files, body, req, res, controller.signal);
+    } finally {
+      res?.off?.('close', cancel);
+    }
+  }
+
+  private async processUpload(
+    files: Express.Multer.File[],
+    body: { turnstileToken?: unknown },
+    req: UploadRequest,
+    res: UploadResponse | undefined,
+    signal: AbortSignal,
   ): Promise<Result[]> {
     const ip = req.ip || 'unknown';
     const key = clientKey(req.ip);
@@ -443,7 +470,8 @@ export class FileController {
           ),
         );
       }
-      const outcome = await this.turnstile.verify(token, req.ip);
+      const outcome = await this.turnstile.verify(token, req.ip, signal);
+      signal.throwIfAborted();
       if (outcome === 'unavailable') {
         throw reject(
           HttpStatus.SERVICE_UNAVAILABLE,
@@ -461,6 +489,7 @@ export class FileController {
         );
       }
     }
+    if (files?.length > MAX_FILES) throw bodyFailure(new BadRequestException('too many files'));
     if (!files?.length) {
       throw bodyFailure(new BadRequestException('no file'));
     }
@@ -491,6 +520,9 @@ export class FileController {
           );
         throw e;
       }
+      signal.throwIfAborted();
+      if (image.buffer.length > MAX_REENCODED_BYTES)
+        throw bodyFailure(new BadRequestException('encoded file too large'));
       images.push(image.buffer);
       types.push(
         `${check.type} ${check.width}x${check.height} -> ${image.type} ${image.width}x${image.height}`,
@@ -523,10 +555,12 @@ export class FileController {
         .map((b, i) => `${names[i]} ${types[i]} ${b.length}B`)
         .join(', ')}`,
     );
+    let stored = false;
     try {
       const results = await Promise.all(
-        images.map((image) => this.pinataService.uploadFile(image)),
+        images.map((image) => this.pinataService.uploadFile(image, 0, signal)),
       );
+      stored = true;
       // A client without a valid cookie gets one: from tomorrow it is a returning client (RCE-06).
       if (!cookie)
         res?.setHeader?.(
@@ -541,7 +575,7 @@ export class FileController {
       });
     } catch (error) {
       // Nothing was stored, so the daily budget gets the reservation back (the per-IP count stays).
-      this.limits.daily.refund(key, bytes, reservedAt, Date.now(), returning);
+      if (!stored) this.limits.daily.refund(key, bytes, reservedAt, Date.now(), returning);
       // Message only: the SDK's error object can carry the API keys in `config.headers`.
       this.logger.error(
         `failed to upload ${names.join(', ')}: ${error?.message}`,

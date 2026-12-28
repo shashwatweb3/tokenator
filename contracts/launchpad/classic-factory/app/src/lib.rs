@@ -421,7 +421,14 @@ fn check_init(init: &Init) {
     if !description_ok(&init.description) {
         panic!("BadDescription")
     }
-    if init.initial_supply > init.max_supply {
+    // Supplies are already base units. 10^77 fits U256, 10^78 does not.
+    if init.decimals > 77 {
+        panic!("BadDecimals")
+    }
+    if init.admin_id.is_zero() || init.admin_id != msg::source() {
+        panic!("BadAdmin")
+    }
+    if init.max_supply.is_zero() || init.initial_supply > init.max_supply {
         panic!("SupplyError")
     }
 }
@@ -680,6 +687,7 @@ impl<'a> MemeFactoryService<'a> {
     /// VARA parked for `who` from bounced or sub-ED `ResolveSpawn` payouts (BTC-21).
     #[export]
     pub fn pending_payout(&self, who: ActorId) -> u128 {
+        ensure_no_value();
         self.state.borrow().payouts.get(&who).copied().unwrap_or(0)
     }
 
@@ -827,12 +835,14 @@ impl<'a> MemeFactoryService<'a> {
     /// The admin, as a list of one (the live interface's shape).
     #[export]
     pub fn admins(&self) -> Vec<ActorId> {
+        ensure_no_value();
         vec![self.state.borrow().admin]
     }
 
     /// The nominee and the block its nomination lapses at.
     #[export]
     pub fn pending_admin(&self) -> Option<(ActorId, u32)> {
+        ensure_no_value();
         self.state.borrow().pending_admin
     }
 
@@ -840,16 +850,19 @@ impl<'a> MemeFactoryService<'a> {
     /// `QueueChange` prunes them).
     #[export]
     pub fn queued_changes(&self) -> Vec<QueuedChange> {
+        ensure_no_value();
         self.state.borrow().queued_changes.clone()
     }
 
     #[export]
     pub fn gas_for_program(&self) -> u64 {
+        ensure_no_value();
         self.state.borrow().gas_for_program
     }
 
     #[export]
     pub fn gas_for_reply_deposit(&self) -> u64 {
+        ensure_no_value();
         self.state.borrow().gas_for_reply_deposit
     }
 
@@ -857,35 +870,41 @@ impl<'a> MemeFactoryService<'a> {
     /// (RCC-10).
     #[export]
     pub fn id_to_address(&self) -> Vec<(u64, ActorId)> {
+        ensure_no_value();
         self.state.borrow().memes.iter().map(|(id, m)| (*id, m.record.meme_program_id)).collect()
     }
 
     /// The address of a listed token.
     #[export]
     pub fn address_of(&self, meme_id: u64) -> Option<ActorId> {
+        ensure_no_value();
         self.state.borrow().memes.get(&meme_id).map(|m| m.record.meme_program_id)
     }
 
     /// The id under which a token address is listed, if this factory lists it.
     #[export]
     pub fn meme_id_of(&self, address: ActorId) -> Option<u64> {
+        ensure_no_value();
         self.state.borrow().by_address.get(&address).copied()
     }
 
     /// Number of tokens created so far (the name keeps the live factory's spelling).
     #[export]
     pub fn mem_number(&self) -> u64 {
+        ensure_no_value();
         self.state.borrow().meme_number
     }
 
     #[export]
     pub fn meme_code_id(&self) -> CodeId {
+        ensure_no_value();
         self.state.borrow().meme_code_id
     }
 
     /// Every listed token by creator. Grows with the table: use `MemeCoinsPage` (RCC-10).
     #[export]
     pub fn meme_coins(&self) -> Vec<(ActorId, Vec<(u64, MemeRecord)>)> {
+        ensure_no_value();
         let st = self.state.borrow();
         let mut out: Vec<(ActorId, Vec<(u64, MemeRecord)>)> = Vec::new();
         for (creator, id) in &st.by_creator {
@@ -902,6 +921,7 @@ impl<'a> MemeFactoryService<'a> {
     /// its creator. Continue from the last id plus one.
     #[export]
     pub fn meme_coins_page(&self, from_id: u64, limit: u32) -> Vec<(u64, ActorId, MemeRecord)> {
+        ensure_no_value();
         let st = self.state.borrow();
         st.memes
             .range(from_id..)
@@ -913,12 +933,14 @@ impl<'a> MemeFactoryService<'a> {
     /// A creation waiting for its token's answer (`SpawnPending`), by the token's address.
     #[export]
     pub fn pending_spawn(&self, program: ActorId) -> Option<PendingSpawn> {
+        ensure_no_value();
         self.state.borrow().pending.get(&program).map(|s| s.info.clone())
     }
 
     /// Whether `name` is taken up to look-alikes (as the launchpad's `NameTaken`).
     #[export]
     pub fn name_taken(&self, name: String) -> bool {
+        ensure_no_value();
         let (k0, k1) = name_keys(&name);
         let st = self.state.borrow();
         st.names.contains(&k0) || k1.as_ref().is_some_and(|k| st.names.contains(k))
@@ -927,6 +949,7 @@ impl<'a> MemeFactoryService<'a> {
     /// Whether `symbol` (up to look-alikes) is taken or reserved (as the launchpad's `SymbolTaken`).
     #[export]
     pub fn symbol_taken(&self, symbol: String) -> bool {
+        ensure_no_value();
         let (k0, k1) = symbol_keys(&symbol);
         let st = self.state.borrow();
         st.symbols.contains(&k0) || k1.as_ref().is_some_and(|k| st.symbols.contains(k)) || symbol_reserved(&symbol)
@@ -942,6 +965,7 @@ impl ClassicFactoryProgram {
     /// `config.factory_admin_account` is the admin, optionally followed by a nominee; the gas
     /// settings must be within their bounds. The code id is fixed from here on.
     pub fn new(config: InitConfigFactory) -> Self {
+        ensure_no_value();
         Self { state: Rc::new(RefCell::new(State::new(config))) }
     }
 

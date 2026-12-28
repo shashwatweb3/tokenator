@@ -221,3 +221,23 @@ test('the upstream GraphQL server listens on the gateway\'s upstream host only (
   assert.deepEqual(withListenHost([4351, '::1', cb], '127.0.0.1'), [4351, '::1', cb]) // a host given is kept
   assert.deepEqual(withListenHost(['/tmp/gql.sock', cb], '127.0.0.1'), ['/tmp/gql.sock', cb]) // a socket path too
 })
+
+test('statement cancellation has a safe stable code without mislabelling manual cancellation', () => {
+  const error = (message, code = '57014') => ({
+    message, extensions: { code: 'INTERNAL_SERVER_ERROR', exception: { code, sql: 'SELECT private_data', stacktrace: ['private_path'] } }
+  })
+  assert.deepEqual(sanitizeError(error('canceling statement due to statement timeout')), {
+    message: 'Query cancelled: it ran longer than the statement timeout', extensions: { code: 'QUERY_TIMEOUT' }
+  })
+  for (const e of [error('canceling statement due to user request'), error('database unavailable', '08006')]) {
+    assert.deepEqual(sanitizeError(e), { message: 'Internal database error', extensions: { code: 'INTERNAL_SERVER_ERROR' } })
+  }
+})
+
+test('gateway prevents HTTP caches from replaying query errors or stale responses', async () => {
+  const { responseHeaders } = await import('../lib/server/gateway.js')
+  const out = responseHeaders({ 'cache-control': 'public, max-age=3600', 'content-type': 'application/json', connection: 'close' }, 21)
+  assert.equal(out['cache-control'], 'no-store')
+  assert.equal(out['content-length'], 21)
+  assert.equal(out.connection, undefined)
+})

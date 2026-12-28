@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { RateLimiter } from 'limiter';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const PINATA_PIN_FILE_URL =
   'https://api.pinata.cloud/pinning/pinFileToIPFS';
@@ -71,8 +72,7 @@ export class PinataService {
   private readonly secretKey: string;
   private limiter: RateLimiter;
   // Replaced in tests so a retry does not really wait and no request leaves the process.
-  sleep = (ms: number) =>
-    new Promise<void>((resolve) => setTimeout(resolve, ms));
+  sleep = (ms: number, signal?: AbortSignal) => delay(ms, undefined, { signal });
   fetch: FetchLike = (url, init) => globalThis.fetch(url, init);
 
   constructor(private configService: ConfigService) {
@@ -97,7 +97,7 @@ export class PinataService {
     return out.replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ').slice(0, 200);
   }
 
-  private async pinOnce(content: Buffer, fileName: string): Promise<string> {
+  private async pinOnce(content: Buffer, fileName: string, signal?: AbortSignal): Promise<string> {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(content)]), fileName);
     form.append('pinataMetadata', JSON.stringify({ name: fileName }));
@@ -111,7 +111,7 @@ export class PinataService {
           pinata_secret_api_key: this.secretKey,
         },
         body: form,
-        signal: AbortSignal.timeout(PINATA_TIMEOUT_MS),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(PINATA_TIMEOUT_MS)]) : AbortSignal.timeout(PINATA_TIMEOUT_MS),
       });
     } catch (e) {
       // Network failure or timeout: the name and message only (the cause may hold the request).
@@ -140,12 +140,14 @@ export class PinataService {
     return hash;
   }
 
-  async uploadFile(content: Buffer, retries = 0): Promise<string> {
+  async uploadFile(content: Buffer, retries = 0, signal?: AbortSignal): Promise<string> {
+    signal?.throwIfAborted();
     const fileName = contentName(content);
     try {
       await this.limiter.removeTokens(1);
+      signal?.throwIfAborted();
       this.logger.log(`uploading file ${fileName} to IPFS`);
-      const hash = await this.pinOnce(content, fileName);
+      const hash = await this.pinOnce(content, fileName, signal);
       this.logger.log(`file ${fileName} uploaded to IPFS`);
       return hash;
     } catch (e) {
@@ -155,8 +157,8 @@ export class PinataService {
         retries < MAX_429_RETRIES
       ) {
         // 5 s, 10 s, 15 s: short enough to stay inside the request's socket timeout.
-        await this.sleep(RETRY_DELAY_MS * (retries + 1));
-        return this.uploadFile(content, retries + 1);
+        await this.sleep(RETRY_DELAY_MS * (retries + 1), signal);
+        return this.uploadFile(content, retries + 1, signal);
       }
       // Any other failure must surface; returning undefined would answer 200 with no hash.
       throw e;

@@ -22,7 +22,7 @@ describe('M-12: the Classic token page discloses the live roles', () => {
 		expect(powers[0].can).toMatch(/mint new tokens up to the max supply/)
 		expect(powers[1].can).toMatch(/burn tokens from any holder/)
 		expect(powers[1].holders).toEqual([A, B])
-		expect(powers[2].can).toMatch(/shut the token program down/)
+		expect(powers[2].can).not.toMatch(/shut the token program down/)
 		expect(mintableUnits({ maxSupply: BigInt(100), totalSupply: BigInt(40) })).toBe(BigInt(60))
 	})
 
@@ -34,7 +34,7 @@ describe('M-12: the Classic token page discloses the live roles', () => {
 	})
 
 	it('falls back to a static notice naming every power', () => {
-		for (const power of ['mint', 'burn tokens from any holder', 'image, links and description', 'shut the token program down'])
+		for (const power of ['mint', 'burn tokens from any holder', 'image, links and description', 'unknown'])
 			expect(CLASSIC_POWERS_NOTICE).toContain(power)
 	})
 
@@ -126,7 +126,8 @@ describe('re-check RCF-08: "no role holder" only for Classic token code the site
 	it('the Classic page gets the sentence from that check, with the code id read from the chain', () => {
 		const page = readFileSync(`${__dirname}/../src/components/sections/tokens/single-token/single-token.tsx`, 'utf8')
 		expect(page).not.toContain('No account holds a mint, burn or admin role')
-		expect(page).toMatch(/noRoleHolderStatement\(codeId, CLASSIC\.TOKEN_CODE_IDS\)/)
+		expect(page).toContain('published={CLASSIC.TOKEN_CODE_IDS}')
+		expect(readFileSync(`${__dirname}/../src/components/common/token-identity.tsx`, 'utf8')).toContain('noRoleHolderStatement(codeId, published)')
 		expect(readFileSync(`${__dirname}/../src/lib/sails/use-classic-roles.ts`, 'utf8')).toMatch(/api!\.program\.codeId\(id\)/)
 	})
 })

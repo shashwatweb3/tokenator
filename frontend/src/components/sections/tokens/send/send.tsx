@@ -1,5 +1,6 @@
 'use client'
 
+import { TokenIdentity } from '@/components/common/token-identity'
 import React from 'react'
 import Link from 'next/link'
 import { HexString } from '@gear-js/api'
@@ -57,6 +58,7 @@ export const SendCoin = ({ token }: Props) => {
 
 				<div className="bg-blue-light flex w-[660px] flex-col gap-6 rounded-[40px] p-10 max-sm:w-full max-sm:rounded-[20px] max-sm:px-4 max-sm:py-10">
 					<h3 className="text-center uppercase">{cleanText(token.name)}</h3>
+				<TokenIdentity id={token.id} detail />
 					<p className="font-poppins text-primary text-center text-[16px] font-medium">
 						{formattedBalance} {cleanText(token.symbol)}
 					</p>

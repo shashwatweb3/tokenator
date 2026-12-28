@@ -1,5 +1,6 @@
 'use client'
 
+import { TokenIdentity } from '@/components/common/token-identity'
 import { NAME_MAX, SYMBOL_MAX, cleanLabel, getSafeImageSrc, shortAddress } from '@/lib/sanitize'
 import { cn, formatDistributedPercentage } from '@/lib/utils'
 import Link from 'next/link'
@@ -65,6 +66,7 @@ export function AllCoins({ className }: Props) {
 										</span>
 										<span className="font-poppins text-[11px]/[22px] opacity-60">{shortAddress(coin.id)}</span>
 									</h3>
+				<TokenIdentity id={coin.id} kind={coin.kind} />
 									<p className="font-silkscreen text-[12px]/[15px] text-[#8B2786] md:text-[18px]/[1.4]">
 										Distributed:{' '}
 										{formatDistributedPercentage(

@@ -67,7 +67,7 @@ export const CONTRACT_ERRORS: Record<string, string> = {
 	// Claims and payouts
 	NothingToClaim: 'There is nothing to claim.',
 	BelowExistentialDeposit:
-		'The amount is below the network’s existential deposit. You can combine pending trade and refund payouts across launches. Creator fees and recovered pool shares must each reach the deposit separately for each launch.',
+		'The amount is below the network’s existential deposit. You can combine pending trade and refund payouts across launches. Claim all with up to 1,023 entries, or select up to 64 per batch. Each claim must reach the deposit. Creator fees and recovered pool shares must each reach the deposit separately for each launch.',
 	// Generic
 	InsufficientGas: 'The message did not carry enough gas for this step. Nothing was changed; please try again.',
 	Unauthorized: 'This account is not allowed to do that.',

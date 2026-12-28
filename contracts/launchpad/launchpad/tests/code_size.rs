@@ -11,6 +11,9 @@
 //! one at 532,158 refused. It fails above `MAX_INSTRUMENTED`, which leaves 12 KiB for the
 //! estimate's error and for the next fix.
 
+#[path = "common/artifact.rs"]
+mod artifact;
+
 use gear_core::code::Code;
 use gear_core::gas_metering::Schedule;
 
@@ -136,8 +139,9 @@ fn instrumented_len(schedule: &Schedule, wasm: &[u8]) -> usize {
 fn deployable_wasm_fits_the_node_code_limit() {
     let schedule = node_schedule();
     let mut over = Vec::new();
+    let launchpad = artifact::launchpad();
     for (name, wasm) in [
-        ("launchpad", launchpad::WASM_BINARY),
+        ("launchpad", launchpad.as_ref()),
         ("tokenator_vft", tokenator_vft::WASM_BINARY),
         ("classic_factory", classic_factory::WASM_BINARY),
     ] {
@@ -152,4 +156,15 @@ fn deployable_wasm_fits_the_node_code_limit() {
         }
     }
     assert!(over.is_empty(), "too large to deploy safely: {over:?}");
+}
+
+#[test]
+fn release_identity_rejects_stale_or_ambiguous_artifacts() {
+    let bytes = b"fixture";
+    let id = gear_core::ids::hash(bytes).map(|b| format!("{b:02x}")).concat();
+    let line = format!("# code id (blake2b-256) 0x{id}  launchpad.opt.wasm");
+    assert!(artifact::matches_manifest(bytes, &line));
+    assert!(!artifact::matches_manifest(b"stale", &line));
+    assert!(!artifact::matches_manifest(bytes, &format!("{line}\n{line}")));
+    assert!(!artifact::matches_manifest(bytes, &line.replace("launchpad", "classic_factory")));
 }

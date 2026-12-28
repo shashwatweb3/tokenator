@@ -15,6 +15,7 @@ import {
 } from './file.controller';
 import { RETURNING_COOKIE, ReturningClients } from './returning-client';
 import sharp from 'sharp';
+import * as encoder from './image-reencode';
 
 /** A real, decodable JPEG (the fixture's JPEG is a structural skeleton only). */
 const realJpeg = (width: number, height: number) =>
@@ -265,6 +266,52 @@ describe('upload limits in the controller', () => {
     expect(logged.join('\n')).toContain('upload from 198.51.100.20');
   });
 
+  it('closure: disconnect aborts pin, returns one reservation and leaves peers intact', async () => {
+    const { controller, limits, pinata } = setup({ dayCount: 2 });
+    const refund = jest.spyOn(limits.daily, 'refund');
+    const response = new EventEmitter();
+    let ready: () => void;
+    const started = new Promise<void>(resolve => { ready = resolve; });
+    pinata.uploadFile.mockImplementationOnce(((_file, _retry, signal) =>
+      new Promise((_resolve, reject) => {
+        ready();
+        if (!signal) return reject(new Error('missing signal'));
+        signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+      })) as any);
+    const pending = rejection(controller.upload([file()], {}, {ip:'203.0.113.1'}, response as any));
+    await started;
+    await controller.upload([file()], {}, {ip:'198.51.100.2'});
+    expect(limits.daily.usage().count).toBe(2);
+    response.emit('close');
+    response.emit('close');
+    await pending;
+    expect(refund).toHaveBeenCalledTimes(1);
+    expect(limits.daily.usage()).toEqual({count:1, bytes:pinned(pinata,1).length});
+    expect(response.listenerCount('close')).toBe(0);
+  });
+
+  it('closure: output limit is inclusive and enforced before quota and pinning', async () => {
+    const limit = encoder.MAX_REENCODED_BYTES;
+    const {controller, limits, pinata} = setup({dayBytes: limit*3});
+    const mock = jest.spyOn(encoder, 'reencodeImage');
+    for (const size of [limit,limit+1]) {
+      mock.mockResolvedValueOnce({buffer:Buffer.alloc(size), width:1,height:1,type:'image/webp'});
+      const call = controller.upload([file()], {}, {ip:'203.0.113.1'});
+      if (size === limit) await call;
+      else expect((await rejection(call)).status).toBe(400);
+    }
+    expect(pinata.uploadFile).toHaveBeenCalledTimes(1);
+    expect(limits.daily.usage()).toEqual({count:1,bytes:limit});
+  });
+
+  it.each(['jpeg','png','gif','webp'] as const)('closure: %s yields bounded WebP', async type => {
+    const { controller, pinata } = setup();
+    const bytes = await sharp(PNG).toFormat(type).toBuffer();
+    await controller.upload([file(bytes)], {}, {ip:'203.0.113.1'});
+    expect(isWebp(pinned(pinata))).toBe(true);
+    expect(pinned(pinata).length).toBeLessThanOrEqual(encoder.MAX_REENCODED_BYTES);
+  });
+
   it('refunds the daily budget when the pin fails and logs the message only', async () => {
     const { controller, pinata, limits } = setup();
     const leaky: any = new Error('pin failed');
@@ -467,7 +514,7 @@ describe('upload limits in the controller', () => {
     );
     expect(invalid.status).toBe(403);
     expect((invalid.body as any).code).toBe('TURNSTILE_INVALID');
-    expect(bad.turnstile.verify).toHaveBeenCalledWith('tok', req.ip);
+    expect(bad.turnstile.verify).toHaveBeenCalledWith('tok', req.ip, expect.any(AbortSignal));
     expect(bad.pinata.uploadFile).not.toHaveBeenCalled();
     expect(bad.limits.accepted.hasRoom('203.0.113.7')).toBe(true);
     expect(bad.limits.daily.usage().count).toBe(0);

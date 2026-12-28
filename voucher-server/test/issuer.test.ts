@@ -292,3 +292,15 @@ test('a voucher whose wallet launched is marked and revoked first once it expire
 		[used]
 	)
 })
+
+test('queued sponsorship expiry cannot spend budget or submit', async () => {
+	const { issuer, chain, limiter, store } = setup()
+	const spender = addr(91)
+	await assert.rejects(issuer.issue(spender, Date.now() - 1), /expired/)
+	assert.equal(chain.sent.length, 0)
+	assert.equal(store.data.vouchers.length, 0)
+	assert.equal(limiter.retryAfterMs(spender), 0)
+	await issuer.issue(spender)
+	await assert.rejects(issuer.issue(spender), /per wallet/)
+	assert.equal(chain.sent.length, 1)
+})

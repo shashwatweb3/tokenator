@@ -12,6 +12,7 @@
  * v5 (2026-12-08, G3 review): the listing deadline and the stuck timeout are named as terms each
  * launch freezes and shows, not as a fixed 7 days; an unwind redeems what the launch still holds,
  * not "all the VARA it raised" (G3-FE-04, G3-FE-07, RCF-09).
+ * v8 describes bounded payout selection and retained credits.
  * v7 updates listing limits, recovery conditions and beta risk disclosures.
  * v6 (2026-12-08, G5 review): how refused graduation calls move the listing deadline and that
  * they can also delay an unwind (G5-A1); what `Reclaim` books (G5-A2); which small payouts add
@@ -34,7 +35,7 @@ import {
 } from './curve/disclosures'
 import { formatBps } from './curve/terms'
 
-export const TERMS_VERSION = 'tokenator-curve-terms-v7'
+export const TERMS_VERSION = 'tokenator-curve-terms-v8'
 
 export const TERMS_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
 	[

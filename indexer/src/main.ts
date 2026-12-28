@@ -52,8 +52,12 @@ processor.run(
   const dnsService = await getDnsService(
     config.factoryProgram ? undefined : config.dnsApiUrl
   );
-  const localStorage = await getLocalStorage(ctx.store, () =>
-    dnsService.getAddressByName(config.dnsProgramName)
+  const fromBlock = ctx.blocks[0].header.height;
+  const toBlock = ctx.blocks[ctx.blocks.length - 1].header.height;
+  const localStorage = await getLocalStorage(
+    ctx.store,
+    () => dnsService.getAddressByName(config.dnsProgramName),
+    { from: fromBlock, to: toBlock }
   );
 
   const entitiesService = new EntitiesService(
@@ -77,8 +81,6 @@ processor.run(
     launchpad ? new LaunchpadHandler(launchpad) : undefined
   );
 
-  const fromBlock = ctx.blocks[0].header.height;
-  const toBlock = ctx.blocks[ctx.blocks.length - 1].header.height;
 
   console.log(
     `[main] start processing ${ctx.blocks.length} blocks from ${fromBlock}.`
@@ -126,7 +128,7 @@ processor.run(
       } else {
         const coin = await localStorage.getCoin(source);
 
-        if (coin) await processing.handleCoinEvent(payload, eventInfo);
+        if (coin) await processing.handleCoinEvent(payload, eventInfo, coin.kind);
         else processing.deferCoin(payload, eventInfo);
       }
     }

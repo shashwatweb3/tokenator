@@ -1,3 +1,4 @@
+import { TokenIdentity } from '@/components/common/token-identity'
 import { ColumnDef } from '@tanstack/react-table'
 import { type AlertContainerFactory, useAlert } from '@gear-js/react-hooks'
 import Image from 'next/image'
@@ -51,6 +52,7 @@ export const coinsTypesTableColumns: ColumnDef<Token>[] = [
 		cell: (info) => (
 			<div className="flex h-full max-w-[220px] flex-col truncate" title={cleanText(info.row.original.name)}>
 				{cleanLabel(info.row.original.name, NAME_MAX)}
+				<TokenIdentity id={info.row.original.id} kind={info.row.original.kind} />
 			</div>
 		),
 		header: () => <div className="group flex items-center">Name</div>,
@@ -188,7 +190,7 @@ export function CoinStatus({ token }: { token: Token }) {
 		return (
 			<div className="flex justify-center">
 				<span className="font-ps2p w-max rounded-sm border border-[#2E3B55] p-1 text-[8px] uppercase text-[#FDFDFD]/80">
-					Classic
+					{token.kind === 'CLASSIC' ? 'Classic' : token.kind === 'CURVE' ? 'Curve' : 'Unknown'}
 				</span>
 			</div>
 		)

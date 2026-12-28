@@ -12,6 +12,20 @@ import {
   Transfer,
 } from "../model";
 
+// PostgreSQL int4 and GraphQL Int share a signed upper bound. Reject the
+// complete batch before saving any rows, including derived heights and counts.
+function checkCounters<T>(rows: Iterable<T>, ...fields: (keyof T)[]) {
+  for (const row of rows) {
+    for (const field of fields) {
+      const value = row[field];
+      if (value == null) continue;
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 0x7fff_ffff) {
+        throw new RangeError(`Indexer counter ${String(field)} outside 0..2147483647. Check source and schema before replay.`);
+      }
+    }
+  }
+}
+
 /**
  * Rows to write at the end of a batch. Updated entities are keyed by id, so an entity touched
  * many times is written once with its last state, and recording an update costs O(1) whatever
@@ -34,6 +48,15 @@ export class BatchService {
   constructor(private readonly store: Store) {}
 
   async saveAll() {
+    checkCounters(this.coins.values(), "holders", "adminCount", "decimals");
+    checkCounters(this.transfers, "blockNumber");
+    checkCounters(this.events, "blockNumber");
+    checkCounters(this.bridgeEvents.values(), "blockNumber");
+    checkCounters(this.curveLaunches.values(), "lastSeq", "tradeCount", "createdAtBlock",
+      "snipeUntilBlock", "snipeWindowBlocks", "progressBps", "snipeMaxBuyBps", "creatorMaxBps");
+    checkCounters(this.curveTrades.values(), "seq", "blockNumber");
+    checkCounters(this.curveCandles.values(), "interval", "trades");
+    checkCounters(this.adminChanges.values(), "eta", "expiresAt", "queuedBlock", "resolvedBlock");
     await this.store.save([...this.coins.values()]);
     if (this.factory) {
       await this.store.save(this.factory);

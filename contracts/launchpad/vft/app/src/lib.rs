@@ -156,7 +156,14 @@ fn check_metadata(init: &Init) {
 
 impl State {
     fn seed(init: Init, transfers_locked: bool) -> Self {
-        if init.initial_supply > init.max_supply {
+        // Supplies are already base units. 10^77 fits U256, 10^78 does not.
+        if init.decimals > 77 {
+            panic!("BadDecimals")
+        }
+        if init.admin_id.is_zero() || (transfers_locked && init.admin_id != msg::source()) {
+            panic!("BadAdmin")
+        }
+        if init.max_supply.is_zero() || init.initial_supply > init.max_supply {
             panic!("SupplyError");
         }
         // RCC-09: the same rules as every factory, also for a direct instantiation of this code.
@@ -667,18 +674,28 @@ impl VftProgram {
     }
 }
 
+// Guard every routed VFT call, including queries sent as paid messages.
+fn ensure_no_value() {
+    if msg::value() != 0 {
+        panic!("ValueNotAccepted")
+    }
+}
+
 #[sails_rs::program]
 impl VftProgram {
     pub fn new(init: Init) -> Self {
+        ensure_no_value();
         Self::create(init, false)
     }
 
     /// Same as `New`, with transfers locked until an admin calls `UnlockTransfers`.
     pub fn new_locked(init: Init) -> Self {
+        ensure_no_value();
         Self::create(init, true)
     }
 
     pub fn vft(&self) -> VftService<'_> {
+        ensure_no_value();
         VftService::new(&self.state)
     }
 }

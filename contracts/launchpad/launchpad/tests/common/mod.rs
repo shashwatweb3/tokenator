@@ -12,6 +12,8 @@
 //!   unauthenticated `Test.Set`) is replaced by its admin burn (`Harness::force_wvara_balance`).
 #![allow(dead_code)]
 
+mod artifact;
+
 use launchpad_app::wire::{decode_reply, encode_call};
 use launchpad_client::{
     launchpad::Launchpad as LaunchpadService, AdminChange, Addrs, Config, GasConfig, GraduationTerms, Launchpad as _,
@@ -361,7 +363,7 @@ pub async fn setup_full(edit: impl FnOnce(&mut Config), admin_nominee: Option<Ac
     };
 
     let vft_code = system.submit_code(tokenator_vft::WASM_BINARY);
-    let launchpad_code = system.submit_code(launchpad::WASM_BINARY);
+    let launchpad_code = system.submit_code(artifact::launchpad().into_owned());
 
     let env = GtestEnv::new(system, actor(ADMIN));
     let launchpad = env

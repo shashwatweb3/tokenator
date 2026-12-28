@@ -327,3 +327,33 @@ async fn curve_product_never_decreases_and_program_stays_solvent() {
         assert!(h.program_balance() >= h.liabilities().await + vara(5), "reserve intact");
     }
 }
+
+#[tokio::test]
+async fn payout_batch_is_atomic_and_only_pays_the_reviewed_account_once() {
+    let h = setup().await;
+    let mut entries = Vec::new();
+    for (name, symbol) in [("Park Oak", "POAK"), ("Park Fir", "PFIR"), ("Park Elm", "PELM")] {
+        let token = h.launch(name, symbol).await;
+        let bought = h.buy(token, BUYER, vara(1)).await;
+        let sold = h.sell(token, BUYER, bought.tokens).await;
+        assert!(sold.vara > 0 && sold.vara < vara(1));
+        entries.push((token, sold.vara));
+    }
+    entries.sort();
+    let before = (h.program_balance(), h.liabilities().await);
+    let selected = entries[..2].to_vec();
+    let total = selected[0].1 + selected[1].1;
+    let claim = |xs, who| h.svc().claim_payout_batch(xs).with_params(move |p| p.with_actor_id(actor(who)));
+    let mut stale = selected.clone();
+    stale[1].1 += 1;
+    for invalid in [vec![selected[0]], vec![selected[0]; 2], vec![selected[1], selected[0]], stale] {
+        assert!(claim(invalid, BUYER).await.unwrap().is_err());
+    }
+    assert!(claim(selected.clone(), BUYER2).await.unwrap().is_err());
+    assert_eq!((h.program_balance(), h.liabilities().await), before);
+    assert_eq!(h.svc().payouts_of(actor(BUYER)).await.unwrap(), entries);
+    assert_eq!(claim(selected.clone(), BUYER).await.unwrap().unwrap(), total);
+    assert!(claim(selected, BUYER).await.unwrap().is_err());
+    assert_eq!(h.svc().payouts_of(actor(BUYER)).await.unwrap(), entries[2..]);
+    assert_eq!((h.program_balance(), h.liabilities().await), (before.0 - total, before.1 - total));
+}

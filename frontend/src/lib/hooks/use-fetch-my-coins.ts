@@ -7,6 +7,7 @@ import { myCoins } from '@/lib/indexer/schemas'
 const endpoint = EXPLORER.BACK
 
 export type Token = {
+	kind?: 'CLASSIC' | 'CURVE'
 	description: string
 	decimals: number
 	distributed: string
@@ -123,6 +124,7 @@ export const useFetchMyCoins = (limit = 20, offset = 0, searchQuery = '') => {
 				setTokenData(
 					data.accountBalances.map(({ coin: { kind, curveLaunch, ...coin }, balance, address }) => ({
 						...coin,
+						kind,
 						balance,
 						address,
 						isAdmin: coin.admins.includes(walletAddress),

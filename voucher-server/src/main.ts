@@ -413,7 +413,7 @@ async function main() {
 			turnstile,
 			launchFee: (spender) => launchFee.check(spender),
 			queued: () => issuerService.queued,
-			issue: (spender) => issuerService.issue(spender),
+			issue: (spender, expiresAt) => issuerService.issue(spender, expiresAt),
 			ipTag,
 			log: (m) => console.log(m),
 			error: (m, e) => console.error(m, e),
